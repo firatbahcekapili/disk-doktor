@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
 using DiskDoktor.Scanning;
 
@@ -15,6 +16,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _ticker = new() { Interval = TimeSpan.FromMilliseconds(250) };
     ScanProgress _progress;
     bool _busy;
+    DirNode _selectedNode;
 
     public MainWindow()
     {
@@ -33,6 +35,57 @@ public partial class MainWindow : Window
             AdminBadge.Visibility = Visibility.Visible;
         }
         _ticker.Tick += (_, _) => ShowProgress();
+        // Scroll the folder tree to a node selected from the overview.
+        FolderTree.AddHandler(TreeViewItem.SelectedEvent, new RoutedEventHandler((_, e) => (e.OriginalSource as TreeViewItem)?.BringIntoView()));
+        Loaded += async (_, _) => await RestoreAsync();
+    }
+
+    // ---- last scan: restore, refresh, full scan ----
+
+    /// <summary>Shows the saved scan at once, then brings caches, apps and removed files up to date in the background.</summary>
+    async Task RestoreAsync()
+    {
+        StatusText.Text = "Son tarama yükleniyor…";
+        var saved = await Task.Run(ScanStore.Load);
+        if (saved == null)
+        {
+            StatusText.Text = "Bilgisayarı taramak için 'Tam Tarama'ya tıklayın. Tarama hiçbir şeyi silmez.";
+            return;
+        }
+        if (DriveBox.Items.Contains(saved.Root)) DriveBox.SelectedItem = saved.Root;
+        Bind(saved);
+        ShowFreshness();
+        await RefreshAsync(automatic: true);
+    }
+
+    async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync(automatic: false);
+
+    async Task RefreshAsync(bool automatic)
+    {
+        if (_busy || _result == null) return;
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        _progress = new ScanProgress();
+        _ticker.Start();
+        try
+        {
+            var r = await Task.Run(() => ScanEngine.Refresh(_result, _progress, _cts.Token));
+            Bind(r);
+            ShowFreshness(automatic ? "Önbellekler ve uygulamalar güncellendi." : "Hızlı yenileme bitti.");
+        }
+        catch (OperationCanceledException)
+        {
+            ShowFreshness("Yenileme durduruldu.");
+        }
+        catch (Exception ex)
+        {
+            ShowFreshness("Yenileme hatası: " + ex.Message);
+        }
+        finally
+        {
+            _ticker.Stop();
+            SetBusy(false);
+        }
     }
 
     async void Scan_Click(object sender, RoutedEventArgs e)
@@ -47,7 +100,7 @@ public partial class MainWindow : Window
         {
             var result = await Task.Run(() => ScanEngine.Run(root, _progress, _cts.Token));
             Bind(result);
-            StatusText.Text = $"Tarama bitti ({result.Duration:mm\\:ss}). {result.Items.Count} öğe bulundu. Silmek istediklerinizi işaretleyin.";
+            ShowFreshness($"Tam tarama bitti ({result.Duration:mm\\:ss}), {result.Items.Count} öğe bulundu.");
         }
         catch (OperationCanceledException)
         {
@@ -62,6 +115,31 @@ public partial class MainWindow : Window
             _ticker.Stop();
             SetBusy(false);
         }
+    }
+
+    static string Ago(DateTime t)
+    {
+        var d = DateTime.Now - t;
+        if (d.TotalMinutes < 1) return "az önce";
+        if (d.TotalHours < 1) return $"{(int)d.TotalMinutes} dk önce";
+        if (d.TotalDays < 1) return $"{(int)d.TotalHours} saat önce";
+        return $"{(int)d.TotalDays} gün önce";
+    }
+
+    void ShowFreshness(string prefix = null)
+    {
+        if (_result == null) return;
+        var parts = new List<string>();
+        if (prefix != null) parts.Add(prefix);
+        parts.Add($"Son tam tarama: {_result.Time:dd.MM.yyyy HH:mm} ({Ago(_result.Time)})");
+        if (_result.RefreshTime is DateTime rt && rt > _result.Time) parts.Add($"önbellekler {Ago(rt)} güncellendi");
+        StatusText.Text = string.Join("  •  ", parts);
+
+        bool stale = DateTime.Now - _result.Time > ScanEngine.FullScanAge;
+        StaleBanner.Visibility = stale ? Visibility.Visible : Visibility.Collapsed;
+        StaleText.Text = $"Klasör ağacı ve büyük dosya listesi {Ago(_result.Time)} yapılan tam taramadan geliyor. " +
+                         "Önbellekler her açılışta güncellenir; klasörler için yeni bir tam tarama önerilir.";
+        FolderHint.Text = $"50 MB üstü klasörler, büyükten küçüğe ({_result.Time:dd.MM.yyyy HH:mm} tam taramasından). Çift tıklayınca klasör açılır.";
     }
 
     void ShowProgress()
@@ -84,11 +162,14 @@ public partial class MainWindow : Window
         DriveBox.IsEnabled = !busy;
         CancelBtn.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         bool has = !busy && _result != null;
+        RefreshBtn.IsEnabled = has;
         ReportBtn.IsEnabled = has;
         SelectSafeBtn.IsEnabled = has;
         ClearSelBtn.IsEnabled = has;
         CleanBtn.IsEnabled = has && Selected().Any();
     }
+
+    // ---- binding ----
 
     void Bind(ScanResult r)
     {
@@ -97,9 +178,33 @@ public partial class MainWindow : Window
         _result = r;
         foreach (var i in r.Items) i.PropertyChanged += Item_PropertyChanged;
 
-        DriveList.ItemsSource = r.Drives;
         EmptyHint.Visibility = Visibility.Collapsed;
         SummaryPanel.Visibility = Visibility.Visible;
+        UpdateSummary();
+
+        string[] cacheCats = r.Items.Select(i => i.Category)
+            .Where(c => c is not (ProjectScanner.Category or UserFileScanner.Downloads or UserFileScanner.Duplicates or UserFileScanner.BigFiles))
+            .Distinct().ToArray();
+        CleanGrid.Show(r.Items.Where(i => cacheCats.Contains(i.Category)), group: true);
+        ProjectGrid.Show(r.Items.Where(i => i.Category == ProjectScanner.Category), group: false);
+        FilesGrid.Show(r.Items.Where(i => i.Category is UserFileScanner.Downloads or UserFileScanner.Duplicates), group: true);
+        BigGrid.Show(r.Items.Where(i => i.Category == UserFileScanner.BigFiles), group: false);
+
+        r.Tree.IsExpanded = true;
+        FolderTree.ItemsSource = new[] { r.Tree };
+
+        var apps = new ListCollectionView(r.Apps);
+        apps.SortDescriptions.Add(new SortDescription(nameof(AppEntry.Size), ListSortDirection.Descending));
+        AppGrid.ItemsSource = apps;
+        AppFilter.Text = "";
+        UpdateSelection();
+    }
+
+    /// <summary>Overview cards and tips; cheap, so it is also re-run after a clean.</summary>
+    void UpdateSummary()
+    {
+        var r = _result;
+        DriveList.ItemsSource = r.Drives;
 
         // Same rule as "Güvenlileri seç": regenerable caches and build output only.
         bool safe(CleanItem i) => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath;
@@ -111,28 +216,74 @@ public partial class MainWindow : Window
         {
             long diff = drive.Free - prev;
             ChangeTotal.Text = (diff >= 0 ? "+" : "−") + Fmt.Size(Math.Abs(diff));
-            ChangeTotal.Foreground = diff >= 0 ? (System.Windows.Media.Brush)FindResource("Accent") : (System.Windows.Media.Brush)FindResource("Danger");
+            ChangeTotal.Foreground = (System.Windows.Media.Brush)FindResource(diff >= 0 ? "Accent" : "Danger");
             ChangeLabel.Text = $"Boş alan, {r.PreviousTime:dd.MM HH:mm} taramasına göre";
+        }
+        else
+        {
+            ChangeTotal.Text = drive != null ? Fmt.Size(drive.Free) : "—";
+            ChangeTotal.Foreground = (System.Windows.Media.Brush)FindResource("Ink");
+            ChangeLabel.Text = "Boş alan";
         }
         TipList.ItemsSource = r.Tips;
         TopFolderList.ItemsSource = ReportWriter.TopFolders(r.Tree, 12).ToList();
-
-        string[] cacheCats = r.Items.Select(i => i.Category)
-            .Where(c => c is not (ProjectScanner.Category or UserFileScanner.Downloads or UserFileScanner.Duplicates or UserFileScanner.BigFiles))
-            .Distinct().ToArray();
-        CleanGrid.Show(r.Items.Where(i => cacheCats.Contains(i.Category)), group: true);
-        ProjectGrid.Show(r.Items.Where(i => i.Category == ProjectScanner.Category), group: false);
-        FilesGrid.Show(r.Items.Where(i => i.Category is UserFileScanner.Downloads or UserFileScanner.Duplicates), group: true);
-        BigGrid.Show(r.Items.Where(i => i.Category == UserFileScanner.BigFiles), group: false);
-
-        FolderTree.ItemsSource = new[] { r.Tree };
-
-        var apps = new ListCollectionView(r.Apps);
-        apps.SortDescriptions.Add(new SortDescription(nameof(AppEntry.Size), ListSortDirection.Descending));
-        AppGrid.ItemsSource = apps;
-        AppFilter.Text = "";
-        UpdateSelection();
     }
+
+    // ---- navigation from the overview ----
+
+    void Go(Destination d)
+    {
+        TabItem tab = d switch
+        {
+            Destination.Clean => TabClean,
+            Destination.Projects => TabProjects,
+            Destination.Files => TabFiles,
+            Destination.Big => TabBig,
+            Destination.Folders => TabFolders,
+            Destination.Apps => TabApps,
+            _ => null
+        };
+        if (tab != null) Tabs.SelectedItem = tab;
+    }
+
+    void Card_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string tag } && Enum.TryParse<Destination>(tag, out var d)) Go(d);
+    }
+
+    void Drive_Click(object sender, MouseButtonEventArgs e) => Go(Destination.Folders);
+
+    void Tip_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is Tip t) Go(t.Target);
+    }
+
+    void TopFolder_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is DirNode n) ShowInTree(n);
+    }
+
+    /// <summary>Opens the Folders tab with every parent of the node expanded and the node selected.</summary>
+    void ShowInTree(DirNode target)
+    {
+        if (_result?.Tree == null) return;
+        var node = _result.Tree;
+        node.IsExpanded = true;
+        while (node != target)
+        {
+            var next = node.Children.FirstOrDefault(c => !c.IsFilesBucket &&
+                (c == target || FsUtil.IsUnder(target.FullPath, c.FullPath)));
+            if (next == null) break;
+            if (next != target) next.IsExpanded = true;
+            node = next;
+        }
+        if (_selectedNode != null) _selectedNode.IsSelected = false;
+        target.IsSelected = true;
+        _selectedNode = target;
+        Go(Destination.Folders);
+    }
+
+    // ---- selection and cleaning ----
 
     void Item_PropertyChanged(object sender, PropertyChangedEventArgs e)
     {
@@ -213,7 +364,11 @@ public partial class MainWindow : Window
             }
             var now = ScanEngine.Drives();
             long gained = now.Sum(d => drives.TryGetValue(d.Name, out var before) ? d.Free - before : 0);
-            DriveList.ItemsSource = now;
+            _result.Drives = now;
+            _result.Tips = ScanEngine.Tips(_result);
+            UpdateSummary();
+            var snapshot = _result;
+            _ = Task.Run(() => ScanStore.Save(snapshot));
             StatusText.Text = $"Temizlik bitti. Silinen/taşınan: {Fmt.Size(freedTotal)}  •  Sürücülerde kazanılan boş alan: {Fmt.Size(Math.Max(0, gained))}";
             MessageBox.Show(this,
                 $"Temizlik tamamlandı.\n\nSilinen / çöpe taşınan: {Fmt.Size(freedTotal)}\nKazanılan boş alan: {Fmt.Size(Math.Max(0, gained))}" +
@@ -230,6 +385,8 @@ public partial class MainWindow : Window
             UpdateSelection();
         }
     }
+
+    // ---- other actions ----
 
     void Report_Click(object sender, RoutedEventArgs e)
     {
@@ -256,7 +413,7 @@ public partial class MainWindow : Window
         catch (Win32Exception) { /* UAC declined */ }
     }
 
-    void FolderTree_DoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    void FolderTree_DoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (FolderTree.SelectedItem is DirNode n) FsUtil.Reveal(n.FullPath);
         e.Handled = true;
@@ -284,7 +441,7 @@ public partial class MainWindow : Window
             "Epic" => "Epic Games kütüphanesi açılacak; oyunu oradan '…' > Kaldır ile silin.",
             _ => "Programın kendi kaldırıcısı açılacak."
         };
-        if (MessageBox.Show(this, $"{a.Name} ({a.SizeText}) kaldırılsın mı?\n\n{where}", "Uygulamayı kaldır",
+        if (MessageBox.Show(this, $"{a.Name} ({a.SizeText}) kaldırılsın mı?\n\n{where}\n\nKaldırma bitince 'Hızlı Yenile' ile listeyi güncelleyin.", "Uygulamayı kaldır",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         try { AppScanner.Uninstall(a); }
         catch (Exception ex) { MessageBox.Show(this, "Kaldırıcı başlatılamadı: " + ex.Message, "Disk Doktor"); }

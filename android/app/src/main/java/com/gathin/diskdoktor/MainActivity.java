@@ -68,7 +68,31 @@ public class MainActivity extends Activity {
         super.onResume();
         findViewById(R.id.permissionCard).setVisibility(hasStorage() ? View.GONE : View.VISIBLE);
         showStorage();
-        if (ScanResult.last != null && scanner == null) showResult(ScanResult.last);
+        if (scanner != null) return;
+        if (ScanResult.last != null) {
+            showResult(ScanResult.last);
+            return;
+        }
+        // Process restarted: bring back the saved scan instead of asking for a new one.
+        final boolean canRead = hasStorage();
+        new Thread(() -> {
+            ScanResult r = Store.get(getApplicationContext(), canRead);
+            if (r == null) return;
+            if (r.prunedOnLoad > 0) Store.save(getApplicationContext(), r);
+            runOnUiThread(() -> {
+                if (scanner != null || isFinishing()) return;
+                showResult(r);
+                scanButton.setText("Yeniden Tara");
+                progressText.setText(freshness(r));
+            });
+        }, "restore").start();
+    }
+
+    private static String freshness(ScanResult r) {
+        String text = "Son tarama: " + Fmt.dateTime(r.time) + " (" + Fmt.ago(r.time) + ")";
+        if (r.prunedOnLoad > 0) text += "\nO zamandan beri silinen " + r.prunedOnLoad + " öğe listeden çıkarıldı.";
+        if (System.currentTimeMillis() - r.time > Store.STALE_MS) text += "\nSonuçlar eskidi; yeniden taramanız önerilir.";
+        return text;
     }
 
     // ---- permissions ----
@@ -133,6 +157,7 @@ public class MainActivity extends Activity {
             String error = null;
             try {
                 r = s.run();
+                if (r != null) Store.save(getApplicationContext(), r);
             } catch (Throwable t) {
                 error = t.getMessage();
             }

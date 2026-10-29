@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 
 namespace DiskDoktor;
 
@@ -15,6 +16,10 @@ public enum CleanAction
     Command          // run a system tool (powercfg, DISM, settings dialog)
 }
 
+/// <summary>Where a summary card or tip leads in the window.</summary>
+public enum Destination { None, Clean, Projects, Files, Big, Folders, Apps }
+
+// Computed and UI-only members are [JsonIgnore]: the scan is saved to disk and reloaded at startup.
 public class CleanItem : INotifyPropertyChanged
 {
     public string Category { get; set; } = "";
@@ -29,20 +34,23 @@ public class CleanItem : INotifyPropertyChanged
     public string CommandArgs { get; set; }
     public DateTime? Modified { get; set; }
     public bool SizeUnknown { get; set; }
+    /// <summary>For a duplicate: the identical copy that stays. Without it the duplicate is no longer removable.</summary>
+    public string KeepPath { get; set; }
 
     long _size;
     public long Size { get => _size; set { _size = value; On(); On(nameof(SizeText)); } }
-    public string SizeText => SizeUnknown ? "?" : Fmt.Size(Size);
+    [JsonIgnore] public string SizeText => SizeUnknown ? "?" : Fmt.Size(Size);
 
-    public string PathText => Paths.Count switch { 0 => "", 1 => Paths[0], _ => $"{Paths[0]}  (+{Paths.Count - 1} konum)" };
-    public string PathTooltip => Paths.Count == 0 ? null : string.Join("\n", Paths);
-    public bool CanClean => Action != CleanAction.None;
-    public bool IsInfoGroup => Category == Scanning.CleanupRules.Info;
-    public string ModifiedText => Modified is DateTime d ? Fmt.Date(d) : "";
+    [JsonIgnore] public string PathText => Paths.Count switch { 0 => "", 1 => Paths[0], _ => $"{Paths[0]}  (+{Paths.Count - 1} konum)" };
+    [JsonIgnore] public string PathTooltip => Paths.Count == 0 ? null : string.Join("\n", Paths);
+    [JsonIgnore] public bool CanClean => Action != CleanAction.None;
+    [JsonIgnore] public bool IsInfoGroup => Category == Scanning.CleanupRules.Info;
+    [JsonIgnore] public string ModifiedText => Modified is DateTime d ? Fmt.Date(d) : "";
 
-    public string SafetyText => Safety switch { Safety.Safe => "Güvenli", Safety.Caution => "Dikkat", _ => "Bilgi" };
-    public string SafetyColor => Safety switch { Safety.Safe => "#16A34A", Safety.Caution => "#D97706", _ => "#64748B" };
+    [JsonIgnore] public string SafetyText => Safety switch { Safety.Safe => "Güvenli", Safety.Caution => "Dikkat", _ => "Bilgi" };
+    [JsonIgnore] public string SafetyColor => Safety switch { Safety.Safe => "#16A34A", Safety.Caution => "#D97706", _ => "#64748B" };
 
+    [JsonIgnore]
     public string ActionText => Action switch
     {
         CleanAction.DeleteContents => NeedsAdmin ? "Kalıcı sil (yönetici)" : "Kalıcı sil",
@@ -54,6 +62,7 @@ public class CleanItem : INotifyPropertyChanged
     };
 
     bool _selected;
+    [JsonIgnore]
     public bool IsSelected
     {
         get => _selected;
@@ -61,7 +70,7 @@ public class CleanItem : INotifyPropertyChanged
     }
 
     string _status = "";
-    public string Status { get => _status; set { _status = value; On(); } }
+    [JsonIgnore] public string Status { get => _status; set { _status = value; On(); } }
 
     public event PropertyChangedEventHandler PropertyChanged;
     void On([CallerMemberName] string name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -73,27 +82,33 @@ public class AppEntry
     public string Publisher { get; set; } = "";
     public string Source { get; set; } = "";
     public long Size { get; set; }
-    public string SizeText => Size > 0 ? Fmt.Size(Size) : "—";
+    [JsonIgnore] public string SizeText => Size > 0 ? Fmt.Size(Size) : "—";
     public string InstallDate { get; set; } = "";
     public string LastUsed { get; set; } = "";
     public string Location { get; set; } = "";
     public string Uninstall { get; set; } = "";
-    public bool CanUninstall => !string.IsNullOrWhiteSpace(Uninstall);
-    public bool HasLocation => !string.IsNullOrWhiteSpace(Location) && Directory.Exists(Location);
+    [JsonIgnore] public bool CanUninstall => !string.IsNullOrWhiteSpace(Uninstall);
+    [JsonIgnore] public bool HasLocation => !string.IsNullOrWhiteSpace(Location) && Directory.Exists(Location);
 }
 
-public class DirNode
+public class DirNode : INotifyPropertyChanged
 {
     public string Name { get; set; } = "";
     public string FullPath { get; set; } = "";
     public long Size { get; set; }
     public long Files { get; set; }
     public bool IsFilesBucket { get; set; }
-    public bool IsExpanded { get; set; }
     public double Percent { get; set; }
     public List<DirNode> Children { get; set; } = new();
-    public string SizeText => Fmt.Size(Size);
-    public string PercentText => Percent.ToString("0.0") + " %";
+    [JsonIgnore] public string SizeText => Fmt.Size(Size);
+    [JsonIgnore] public string PercentText => Percent.ToString("0.0") + " %";
+
+    bool _expanded, _selected;
+    [JsonIgnore] public bool IsExpanded { get => _expanded; set { _expanded = value; On(); } }
+    [JsonIgnore] public bool IsSelected { get => _selected; set { _selected = value; On(); } }
+
+    public event PropertyChangedEventHandler PropertyChanged;
+    void On([CallerMemberName] string name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
 public class FileEntry
@@ -109,22 +124,32 @@ public class DriveSummary
     public string Label { get; set; } = "";
     public long Total { get; set; }
     public long Free { get; set; }
-    public long Used => Total - Free;
-    public double UsedPercent => Total == 0 ? 0 : Used * 100.0 / Total;
-    public string Title => string.IsNullOrEmpty(Label) ? Name : $"{Name}  {Label}";
-    public string Detail => $"{Fmt.Size(Free)} boş  •  {Fmt.Size(Used)} / {Fmt.Size(Total)} dolu";
-    public string BarColor => UsedPercent >= 90 ? "#DC2626" : UsedPercent >= 75 ? "#D97706" : "#2563EB";
+    [JsonIgnore] public long Used => Total - Free;
+    [JsonIgnore] public double UsedPercent => Total == 0 ? 0 : Used * 100.0 / Total;
+    [JsonIgnore] public string Title => string.IsNullOrEmpty(Label) ? Name : $"{Name}  {Label}";
+    [JsonIgnore] public string Detail => $"{Fmt.Size(Free)} boş  •  {Fmt.Size(Used)} / {Fmt.Size(Total)} dolu";
+    [JsonIgnore] public string BarColor => UsedPercent >= 90 ? "#DC2626" : UsedPercent >= 75 ? "#D97706" : "#2563EB";
 }
 
 public class Tip
 {
     public string Title { get; set; } = "";
     public string Text { get; set; } = "";
+    public Destination Target { get; set; }
+    [JsonIgnore] public bool IsLink => Target != Destination.None;
+    [JsonIgnore] public string LinkText => IsLink ? "Göster ›" : "";
 }
 
 public class ScanResult
 {
+    /// <summary>Bumped when the saved format changes; older files are ignored.</summary>
+    public const int CurrentVersion = 1;
+    public int Version { get; set; } = CurrentVersion;
+
+    /// <summary>When the full drive walk ran.</summary>
     public DateTime Time { get; set; }
+    /// <summary>When caches, apps and the item list were last re-measured without walking the drive.</summary>
+    public DateTime? RefreshTime { get; set; }
     public string Root { get; set; } = "";
     public TimeSpan Duration { get; set; }
     public List<DriveSummary> Drives { get; set; } = new();
@@ -134,4 +159,6 @@ public class ScanResult
     public List<Tip> Tips { get; set; } = new();
     public long? PreviousFree { get; set; }
     public DateTime? PreviousTime { get; set; }
+
+    [JsonIgnore] public DateTime LastUpdate => RefreshTime is DateTime r && r > Time ? r : Time;
 }

@@ -19,6 +19,8 @@ final class ScanResult {
         /** Empty the folder but keep it (thumbnails, messaging media folders). */
         final boolean contentsOnly;
         String subtitle = "";
+        /** For a duplicate: the identical copy that stays. */
+        String keepPath;
         boolean selected;
 
         FileItem(String path, String title, long size, long modified, boolean isDir, boolean contentsOnly) {
@@ -54,6 +56,10 @@ final class ScanResult {
 
     long time;
     long durationMs;
+    /** Loaded from disk rather than scanned in this process. */
+    boolean restored;
+    /** Items dropped at load because their files were gone. */
+    int prunedOnLoad;
     long totalBytes;
     long freeBytes;
     long scannedFiles;

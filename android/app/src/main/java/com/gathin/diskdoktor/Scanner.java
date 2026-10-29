@@ -266,7 +266,9 @@ final class Scanner {
                     File keep = dups.get(0);
                     for (int i = 1; i < dups.size(); i++) {
                         File d = dups.get(i);
-                        out.add(item(d, d.getName(), d.length(), false, "Aynısı: " + rel(keep) + "\nBu kopya: " + rel(d.getParentFile())));
+                        ScanResult.FileItem dup = item(d, d.getName(), d.length(), false, "Aynısı: " + rel(keep) + "\nBu kopya: " + rel(d.getParentFile()));
+                        dup.keepPath = keep.getAbsolutePath();
+                        out.add(dup);
                     }
                 }
             }

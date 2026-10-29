@@ -15,6 +15,8 @@ public static class Cleaner
         {
             if (item.Paths.Any(FsUtil.IsProtected) && item.Action is CleanAction.DeleteContents or CleanAction.DeletePath or CleanAction.RecycleBin)
                 result = new(0, 1, "Korumalı klasör, atlandı");
+            else if (item.KeepPath != null && !File.Exists(item.KeepPath))
+                result = new(0, 1, "Asıl kopya artık yok, atlandı");
             else
                 result = item.Action switch
                 {

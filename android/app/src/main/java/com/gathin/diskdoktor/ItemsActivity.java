@@ -31,9 +31,10 @@ public class ItemsActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         setContentView(R.layout.activity_list);
-        ScanResult r = ScanResult.last;
+        // After a process restart the scan comes back from disk.
+        ScanResult r = Store.get(getApplicationContext(), true);
         group = r == null ? null : r.group(getIntent().getStringExtra(EXTRA_GROUP));
-        if (group == null) { // process was restarted; the scan lives in memory only
+        if (group == null) {
             finish();
             return;
         }
@@ -126,6 +127,11 @@ public class ItemsActivity extends Activity {
         actionButton.setText("Siliniyor…");
         new Thread(() -> {
             Deleter.Outcome o = Deleter.delete(getApplicationContext(), sel);
+            ScanResult all = ScanResult.last;
+            if (all != null) {
+                Store.prune(all);
+                Store.save(getApplicationContext(), all);
+            }
             runOnUiThread(() -> {
                 busy = false;
                 for (ScanResult.FileItem i : sel) {

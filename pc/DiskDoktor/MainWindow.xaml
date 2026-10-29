@@ -5,6 +5,27 @@
         Title="Disk Doktor" Width="1280" Height="760" MinWidth="960" MinHeight="560"
         Icon="pack://application:,,,/app.ico" WindowStartupLocation="CenterScreen" Background="{StaticResource Bg}"
         FontFamily="Segoe UI" FontSize="13" Foreground="{StaticResource Ink}">
+    <Window.Resources>
+        <!-- Clickable card: leads to the tab that holds its details. -->
+        <Style x:Key="LinkCard" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#E3E8EF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+                    <Setter Property="Background" Value="#F8FBFF"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="CardHint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Margin" Value="0,4,0,0"/>
+        </Style>
+    </Window.Resources>
     <DockPanel>
         <!-- Header -->
         <Border DockPanel.Dock="Top" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="20,12">
@@ -12,7 +33,10 @@
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="Sürücü" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
                     <ComboBox x:Name="DriveBox" Width="80" VerticalContentAlignment="Center" Padding="8,5"/>
-                    <Button x:Name="ScanBtn" Content="Taramayı Başlat" Style="{StaticResource Primary}" Click="Scan_Click" Margin="10,0,0,0"/>
+                    <Button x:Name="RefreshBtn" Content="Hızlı Yenile" Click="Refresh_Click" IsEnabled="False" Margin="10,0,0,0"
+                            ToolTip="Önbellekleri, uygulamaları ve İndirilenler'i saniyeler içinde yeniden ölçer, silinmiş dosyaları listeden çıkarır. Klasör ağacı son tam taramadan kalır."/>
+                    <Button x:Name="ScanBtn" Content="Tam Tarama" Style="{StaticResource Primary}" Click="Scan_Click"
+                            ToolTip="Tüm sürücüyü baştan tarar (birkaç dakika sürer)."/>
                     <Button x:Name="CancelBtn" Content="Durdur" Click="Cancel_Click" Visibility="Collapsed"/>
                     <Button x:Name="ReportBtn" Content="Rapor Kaydet" Click="Report_Click" IsEnabled="False"/>
                     <Button x:Name="AdminBtn" Content="Yönetici olarak aç" Click="Admin_Click" ToolTip="Windows klasörleri gibi korumalı konumları da temizleyebilmek için"/>
@@ -23,7 +47,7 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock Text="Disk Doktor" FontSize="20" FontWeight="SemiBold"/>
                     <TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"
-                               Text="Bilgisayarı taramak için 'Taramayı Başlat'a tıklayın. Tarama hiçbir şeyi silmez."/>
+                               Text="Bilgisayarı taramak için 'Tam Tarama'ya tıklayın. Tarama hiçbir şeyi silmez."/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -62,9 +86,17 @@
             </TabControl.Template>
 
             <!-- Overview -->
-            <TabItem Header="Özet">
+            <TabItem x:Name="TabSummary" Header="Özet">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
+                        <Border x:Name="StaleBanner" Visibility="Collapsed" Background="#FEF3C7" BorderBrush="#FCD34D" BorderThickness="1"
+                                CornerRadius="10" Padding="14,10" Margin="0,0,0,12">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Tam Tarama" Style="{StaticResource Primary}" Click="Scan_Click" Margin="12,0,0,0"/>
+                                <TextBlock x:Name="StaleText" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#92400E"/>
+                            </DockPanel>
+                        </Border>
+
                         <TextBlock Text="Sürücüler" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
                         <ItemsControl x:Name="DriveList">
                             <ItemsControl.ItemsPanel>
@@ -72,7 +104,8 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate DataType="{x:Type local:DriveSummary}">
-                                    <Border Width="300" Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,0,10,10">
+                                    <Border Style="{StaticResource LinkCard}" Width="300" Padding="16,12" Margin="0,0,10,10"
+                                            MouseLeftButtonUp="Drive_Click" ToolTip="Klasörler sekmesinde neyin yer kapladığını görün">
                                         <StackPanel>
                                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="14"/>
                                             <ProgressBar Value="{Binding UsedPercent, Mode=OneWay}" Height="8" Margin="0,10,0,6" Foreground="{Binding BarColor}" Background="#E3E8EF" BorderThickness="0"/>
@@ -85,28 +118,32 @@
 
                         <StackPanel x:Name="SummaryPanel" Visibility="Collapsed">
                             <UniformGrid Columns="4" Margin="0,6,0,0">
-                                <Border Style="{x:Null}" Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,0,10,10">
+                                <Border Style="{StaticResource LinkCard}" Tag="Clean" MouseLeftButtonUp="Card_Click" Padding="16,12" Margin="0,0,10,10">
                                     <StackPanel>
                                         <TextBlock Text="Güvenle temizlenebilir" Foreground="#64748B"/>
                                         <TextBlock x:Name="SafeTotal" FontSize="24" FontWeight="SemiBold" Foreground="#16A34A"/>
+                                        <TextBlock Text="Önbellekleri göster ›" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
                                 </Border>
-                                <Border Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,0,10,10">
+                                <Border Style="{StaticResource LinkCard}" Tag="Files" MouseLeftButtonUp="Card_Click" Padding="16,12" Margin="0,0,10,10">
                                     <StackPanel>
                                         <TextBlock Text="Gözden geçirilmeli" Foreground="#64748B"/>
                                         <TextBlock x:Name="CautionTotal" FontSize="24" FontWeight="SemiBold" Foreground="#D97706"/>
+                                        <TextBlock Text="İndirilenler ve kopyalar ›" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
                                 </Border>
-                                <Border Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,0,10,10">
+                                <Border Style="{StaticResource LinkCard}" Tag="Apps" MouseLeftButtonUp="Card_Click" Padding="16,12" Margin="0,0,10,10">
                                     <StackPanel>
                                         <TextBlock Text="Uygulama ve oyunlar" Foreground="#64748B"/>
                                         <TextBlock x:Name="AppsTotal" FontSize="24" FontWeight="SemiBold"/>
+                                        <TextBlock Text="Uygulamaları göster ›" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
                                 </Border>
-                                <Border Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="16,12" Margin="0,0,10,10">
+                                <Border Style="{StaticResource LinkCard}" Tag="Folders" MouseLeftButtonUp="Card_Click" Padding="16,12" Margin="0,0,10,10">
                                     <StackPanel>
-                                        <TextBlock x:Name="ChangeLabel" Text="Son taramadan beri" Foreground="#64748B"/>
+                                        <TextBlock x:Name="ChangeLabel" Text="Son taramadan beri" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
                                         <TextBlock x:Name="ChangeTotal" FontSize="24" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock Text="Klasörleri göster ›" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
                                 </Border>
                             </UniformGrid>
@@ -122,11 +159,15 @@
                                     <ItemsControl x:Name="TipList">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate DataType="{x:Type local:Tip}">
-                                                <Border Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,8">
-                                                    <StackPanel>
-                                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
-                                                        <TextBlock Text="{Binding Text}" Foreground="#64748B" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                                    </StackPanel>
+                                                <Border Style="{StaticResource LinkCard}" Padding="14,10" Margin="0,0,0,8" MouseLeftButtonUp="Tip_Click">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding LinkText}" Foreground="{StaticResource Accent}"
+                                                                   FontSize="12" VerticalAlignment="Top" Margin="10,1,0,0"/>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
+                                                            <TextBlock Text="{Binding Text}" Foreground="#64748B" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
                                                 </Border>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
@@ -138,14 +179,27 @@
                                         <ItemsControl x:Name="TopFolderList">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate DataType="{x:Type local:DirNode}">
-                                                    <Grid Margin="8,5">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*"/>
-                                                            <ColumnDefinition Width="80"/>
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding FullPath}" TextTrimming="CharacterEllipsis" ToolTip="{Binding FullPath}"/>
-                                                        <TextBlock Grid.Column="1" Text="{Binding SizeText}" HorizontalAlignment="Right" FontWeight="SemiBold"/>
-                                                    </Grid>
+                                                    <Border CornerRadius="6" Padding="8,5" Cursor="Hand" MouseLeftButtonUp="TopFolder_Click"
+                                                            ToolTip="Klasör ağacında göster">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="Transparent"/>
+                                                                <Style.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter Property="Background" Value="{StaticResource AccentSoft}"/>
+                                                                    </Trigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="80"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding FullPath}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding SizeText}" HorizontalAlignment="Right" FontWeight="SemiBold"/>
+                                                        </Grid>
+                                                    </Border>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
@@ -158,9 +212,10 @@
                             <StackPanel>
                                 <TextBlock Text="Nasıl çalışır?" FontWeight="SemiBold" FontSize="15"/>
                                 <TextBlock TextWrapping="Wrap" Foreground="#475569" Margin="0,6,0,0" LineHeight="20">
-                                    1. 'Taramayı Başlat' sürücüyü, kurulu uygulamaları, önbellekleri, proje klasörlerini ve indirilenleri inceler. Tarama hiçbir şey silmez.<LineBreak/>
-                                    2. Sol menüden sonuçlara bakın, silmek istediklerinizin kutusunu işaretleyin.<LineBreak/>
-                                    3. 'Seçilenleri Temizle' önce bir özet gösterir; onaylarsanız önbellekler silinir, kişisel dosyalar Geri Dönüşüm Kutusuna taşınır.
+                                    1. 'Tam Tarama' sürücüyü, kurulu uygulamaları, önbellekleri, proje klasörlerini ve indirilenleri inceler. Tarama hiçbir şey silmez.<LineBreak/>
+                                    2. Sonuçlar kaydedilir; uygulamayı bir sonraki açışınızda hazır gelir ve önbellekler arka planda kendiliğinden güncellenir.<LineBreak/>
+                                    3. Özetteki kartlara tıklayarak ayrıntılara gidin, silmek istediklerinizin kutusunu işaretleyin.<LineBreak/>
+                                    4. 'Seçilenleri Temizle' önce bir özet gösterir; onaylarsanız önbellekler silinir, kişisel dosyalar Geri Dönüşüm Kutusuna taşınır.
                                 </TextBlock>
                             </StackPanel>
                         </Border>
@@ -168,7 +223,7 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="Temizlik">
+            <TabItem x:Name="TabClean" Header="Temizlik">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource Muted}" Margin="0,0,0,10" TextWrapping="Wrap"
                                Text="Programların kendiliğinden yeniden oluşturduğu önbellekler ve geçici dosyalar. 'Bilgi' satırları silinmez; nasıl küçültüleceğini anlatır."/>
@@ -176,7 +231,7 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Proje çıktıları">
+            <TabItem x:Name="TabProjects" Header="Proje çıktıları">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource Muted}" Margin="0,0,0,10" TextWrapping="Wrap"
                                Text="node_modules, bin/obj, build gibi klasörler. Yalnızca yanında proje dosyası (package.json, .csproj, build.gradle…) olanlar listelenir; tekrar derleyince geri gelirler."/>
@@ -184,7 +239,7 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="İndirilenler ve kopyalar">
+            <TabItem x:Name="TabFiles" Header="İndirilenler ve kopyalar">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource Muted}" Margin="0,0,0,10" TextWrapping="Wrap"
                                Text="İndirilenler klasöründeki 5 MB üstü öğeler ve birebir aynı dosyalar. Bunlar Geri Dönüşüm Kutusuna taşınır, gerekirse geri alınabilir."/>
@@ -192,7 +247,7 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Büyük dosyalar">
+            <TabItem x:Name="TabBig" Header="Büyük dosyalar">
                 <DockPanel>
                     <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource Muted}" Margin="0,0,0,10" TextWrapping="Wrap"
                                Text="500 MB üstü dosyalar. Program ve oyun dosyaları buradan silinemez; onları Uygulamalar sekmesinden kaldırın."/>
@@ -200,9 +255,9 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Klasörler">
+            <TabItem x:Name="TabFolders" Header="Klasörler">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Foreground="{StaticResource Muted}" Margin="0,0,0,10"
+                    <TextBlock x:Name="FolderHint" DockPanel.Dock="Top" Foreground="{StaticResource Muted}" Margin="0,0,0,10"
                                Text="50 MB üstü klasörler, büyükten küçüğe. Çift tıklayınca klasör açılır."/>
                     <Border Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="8" Padding="4">
                         <TreeView x:Name="FolderTree" BorderThickness="0" VirtualizingPanel.IsVirtualizing="True"
@@ -211,6 +266,7 @@
                                 <Style TargetType="TreeViewItem">
                                     <Setter Property="Padding" Value="2,3"/>
                                     <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+                                    <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
                                 </Style>
                             </TreeView.ItemContainerStyle>
                             <TreeView.Resources>
@@ -234,7 +290,7 @@
                 </DockPanel>
             </TabItem>
 
-            <TabItem Header="Uygulamalar">
+            <TabItem x:Name="TabApps" Header="Uygulamalar">
                 <DockPanel>
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                         <TextBox x:Name="AppFilter" DockPanel.Dock="Right" Width="240" TextChanged="AppFilter_TextChanged" ToolTip="Ada göre ara"/>

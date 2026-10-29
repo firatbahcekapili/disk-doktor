@@ -14,6 +14,9 @@ public static class ScanEngine
 {
     static readonly string HistoryPath = Path.Combine(FsUtil.LocalAppData, "DiskDoktor", "gecmis.json");
 
+    /// <summary>After this long the folder tree is old enough that a full scan is suggested.</summary>
+    public static readonly TimeSpan FullScanAge = TimeSpan.FromDays(7);
+
     record HistoryEntry(DateTime Time, string Drive, long Free, long Total);
 
     public static List<DriveSummary> Drives() =>
@@ -26,6 +29,7 @@ public static class ScanEngine
                 Free = d.AvailableFreeSpace
             }).ToList();
 
+    /// <summary>Full scan: walks the whole drive, then everything else. Minutes.</summary>
     public static ScanResult Run(string root, ScanProgress p, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
@@ -39,14 +43,7 @@ public static class ScanEngine
 
         p.Step = "Uygulamalar listeleniyor";
         p.Detail = "";
-        var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        void Index(DirNode n)
-        {
-            if (!n.IsFilesBucket) sizes[n.FullPath.TrimEnd('\\')] = n.Size;
-            foreach (var c in n.Children) Index(c);
-        }
-        Index(result.Tree);
-        result.Apps = AppScanner.Scan(path => sizes.TryGetValue(path, out var s) ? s : null, ct);
+        result.Apps = AppScanner.Scan(TreeSizes(result.Tree), ct);
 
         p.Step = "Önbellekler ölçülüyor";
         result.Items.AddRange(CleanupRules.Build(AppScanner.SteamPath(), ct, s => p.Detail = s));
@@ -65,30 +62,90 @@ public static class ScanEngine
         result.Tips = Tips(result);
         result.Duration = sw.Elapsed;
         SaveHistory(result);
+        ScanStore.Save(result);
         return result;
     }
 
-    static List<Tip> Tips(ScanResult r)
+    /// <summary>
+    /// Quick refresh of a saved scan without walking the drive: re-measures caches, apps and Downloads,
+    /// and drops project outputs, duplicates and big files that no longer exist. Seconds, not minutes.
+    /// The folder tree is kept from the last full scan.
+    /// </summary>
+    public static ScanResult Refresh(ScanResult old, ScanProgress p, CancellationToken ct)
+    {
+        var r = new ScanResult
+        {
+            Time = old.Time, Root = old.Root, Duration = old.Duration, Tree = old.Tree,
+            PreviousFree = old.PreviousFree, PreviousTime = old.PreviousTime,
+            Drives = Drives(), RefreshTime = DateTime.Now,
+        };
+
+        p.Step = "Önbellekler ölçülüyor";
+        r.Items.AddRange(CleanupRules.Build(AppScanner.SteamPath(), ct, s => p.Detail = s));
+
+        p.Step = "Silinen dosyalar ayıklanıyor";
+        p.Detail = "";
+        foreach (var i in old.Items.Where(i => i.Category is ProjectScanner.Category or UserFileScanner.Duplicates or UserFileScanner.BigFiles))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!i.Paths.All(Exists)) continue;
+            // A duplicate is only safe to remove while the copy it duplicates is still there.
+            if (i.KeepPath != null && !File.Exists(i.KeepPath)) continue;
+            if (i.Paths.Count == 1 && File.Exists(i.Paths[0])) i.Size = new FileInfo(i.Paths[0]).Length;
+            i.Status = "";
+            r.Items.Add(i);
+        }
+
+        p.Step = "İndirilenler inceleniyor";
+        r.Items.AddRange(UserFileScanner.ScanDownloads(ct));
+
+        p.Step = "Uygulamalar güncelleniyor";
+        r.Apps = AppScanner.Scan(TreeSizes(r.Tree), ct);
+
+        r.Tips = Tips(r);
+        ScanStore.Save(r);
+        return r;
+    }
+
+    static bool Exists(string p) => File.Exists(p) || Directory.Exists(p);
+
+    static Func<string, long?> TreeSizes(DirNode tree)
+    {
+        var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        void Index(DirNode n)
+        {
+            if (!n.IsFilesBucket) sizes[n.FullPath.TrimEnd('\\')] = n.Size;
+            foreach (var c in n.Children) Index(c);
+        }
+        if (tree != null) Index(tree);
+        return path => sizes.TryGetValue(path, out var s) ? s : null;
+    }
+
+    public static List<Tip> Tips(ScanResult r)
     {
         var tips = new List<Tip>();
         long safe = r.Items.Where(i => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath).Sum(i => i.Size);
         if (safe > 0)
-            tips.Add(new() { Title = $"{Fmt.Size(safe)} güvenle temizlenebilir", Text = "Alt bardaki 'Güvenlileri seç' ile önbellekleri ve derleme çıktılarını seçip temizleyebilirsiniz." });
+            tips.Add(new() { Title = $"{Fmt.Size(safe)} güvenle temizlenebilir", Text = "Alt bardaki 'Güvenlileri seç' ile önbellekleri ve derleme çıktılarını seçip temizleyebilirsiniz.", Target = Destination.Clean });
 
-        var unplayed = r.Apps.Where(a => a.Source is "Steam" or "Epic" && a.Size > 10L << 30).ToList();
-        if (unplayed.Count > 0)
-            tips.Add(new() { Title = $"Oyunlar {Fmt.Size(unplayed.Sum(a => a.Size))} kaplıyor", Text = "Oynamadığınız oyunları Uygulamalar sekmesinden kaldırın. Steam ve Epic oyunları sonra tekrar indirilebilir." });
+        var games = r.Apps.Where(a => a.Source is "Steam" or "Epic" && a.Size > 10L << 30).ToList();
+        if (games.Count > 0)
+            tips.Add(new() { Title = $"Oyunlar {Fmt.Size(games.Sum(a => a.Size))} kaplıyor", Text = "Oynamadığınız oyunları Uygulamalar sekmesinden kaldırın. Steam ve Epic oyunları sonra tekrar indirilebilir.", Target = Destination.Apps });
 
         var dups = r.Items.Where(i => i.Category == UserFileScanner.Duplicates).ToList();
         if (dups.Count > 0)
-            tips.Add(new() { Title = $"{dups.Count} kopya dosya ({Fmt.Size(dups.Sum(i => i.Size))})", Text = "Birebir aynı dosyalar bulundu. Her birinin bir kopyası korunur, fazlası çöpe gider." });
+            tips.Add(new() { Title = $"{dups.Count} kopya dosya ({Fmt.Size(dups.Sum(i => i.Size))})", Text = "Birebir aynı dosyalar bulundu. Her birinin bir kopyası korunur, fazlası çöpe gider.", Target = Destination.Files });
+
+        var projects = r.Items.Where(i => i.Category == ProjectScanner.Category).ToList();
+        if (projects.Sum(i => i.Size) > 1L << 30)
+            tips.Add(new() { Title = $"Proje çıktıları {Fmt.Size(projects.Sum(i => i.Size))}", Text = "node_modules, bin/obj ve build klasörleri derleyince geri gelir. Üzerinde çalışmadığınız projelerinkini silebilirsiniz.", Target = Destination.Projects });
 
         var info = r.Items.Where(i => i.Category == CleanupRules.Info && i.Size > 5L << 30).OrderByDescending(i => i.Size).Take(3);
-        foreach (var i in info) tips.Add(new() { Title = $"{i.Title}: {i.SizeText}", Text = i.Description });
+        foreach (var i in info) tips.Add(new() { Title = $"{i.Title}: {i.SizeText}", Text = i.Description, Target = Destination.Clean });
 
         var sys = r.Drives.FirstOrDefault(d => FsUtil.SystemDrive.StartsWith(d.Name, StringComparison.OrdinalIgnoreCase));
         if (sys != null && sys.UsedPercent > 90)
-            tips.Insert(0, new() { Title = $"{sys.Name} sürücüsü %{sys.UsedPercent:0} dolu", Text = "Windows'un düzgün çalışması için en az %10–15 boş alan bırakın." });
+            tips.Insert(0, new() { Title = $"{sys.Name} sürücüsü %{sys.UsedPercent:0} dolu", Text = "Windows'un düzgün çalışması için en az %10–15 boş alan bırakın. Yeri neyin kapladığını Klasörler sekmesinde görün.", Target = Destination.Folders });
         return tips;
     }
 

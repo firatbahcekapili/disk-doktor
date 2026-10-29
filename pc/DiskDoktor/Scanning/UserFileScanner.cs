@@ -172,6 +172,7 @@ public static class UserFileScanner
                         Safety = Safety.Safe,
                         Action = CleanAction.RecycleBin,
                         Paths = { dup.Path },
+                        KeepPath = keep.Path,
                         Size = dup.Size,
                         Modified = dup.Modified,
                     });

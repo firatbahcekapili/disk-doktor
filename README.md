@@ -35,6 +35,13 @@ Silinecek her öğeyi sen işaretlersin ve uygulama ne yapacağını söyleyip o
 | **Klasörler** | Tüm sürücünün boyuta göre sıralı klasör ağacı |
 | **Uygulamalar** | Kurulu programlar ve **Steam / Epic** oyunları; boyut, son oynanma tarihi, tek tıkla kaldırma |
 
+**Her açılışta baştan taramaz**
+
+- Son tarama kaydedilir; uygulama açıldığında sonuçlar **anında** gelir.
+- Arka planda **hızlı yenileme** (yaklaşık 30 sn) önbellekleri, uygulamaları ve İndirilenler'i yeniden ölçer, o arada silinmiş dosyaları listeden çıkarır. Tam tarama birkaç dakika sürer ve sadece gerektiğinde yapılır; klasör ağacı 7 günden eskiyse uygulama bunu önerir.
+- Özetteki kartlar, öneriler ve "En büyük klasörler" satırları tıklanabilir; ilgili sekmeye ya da klasör ağacında doğrudan o klasöre götürür.
+- Bir kopya dosyanın asıl nüshası sonradan silinmişse, o "kopya" artık tek nüsha olduğu için listeden çıkar ve silinmez.
+
 **Güvenlik kuralları**
 
 - Önbellekler ve derleme çıktıları kalıcı silinir; bunları programlar kendileri yeniden oluşturur. Kullanımdaki dosyalar atlanır.
@@ -68,6 +75,7 @@ DiskDoktor.exe --rapor C:\ D:\raporlar\disk.html
 - **Uygulamalar:** uygulama + veri + önbellek boyutu ve **son kullanım tarihi**. Uzun süredir açılmayan uygulamaları bulmak kolaylaşır
 - **Tüm uygulama önbelleklerini temizle** (Android 11+, sistemin kendi onayıyla)
 - **HTML rapor:** `İndirilenler/Disk Doktor/`
+- **Son tarama kaydedilir:** uygulama kapanıp açılınca sonuçlar hemen gelir; o arada silinen dosyalar listeden otomatik çıkar
 
 Uygulama **internet izni istemez**. Gereken izinler: *Tüm dosyalara erişim* (tarama ve silme) ve *Kullanım erişimi*
 (uygulama boyutları ve son kullanım için).
