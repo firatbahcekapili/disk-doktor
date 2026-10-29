@@ -1,0 +1,14 @@
+# Build outputs (published binaries go to GitHub Releases)
+cikti/
+pc/**/bin/
+pc/**/obj/
+*.user
+.vs/
+
+# Android
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+*.iml
+.kotlin/

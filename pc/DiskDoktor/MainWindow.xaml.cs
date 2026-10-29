@@ -1,0 +1,298 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Threading;
+using DiskDoktor.Scanning;
+
+namespace DiskDoktor;
+
+public partial class MainWindow : Window
+{
+    ScanResult _result;
+    CancellationTokenSource _cts;
+    readonly DispatcherTimer _ticker = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    ScanProgress _progress;
+    bool _busy;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        var area = SystemParameters.WorkArea;
+        if (area.Width < Width + 40 || area.Height < Height + 40) WindowState = WindowState.Maximized;
+        var drives = ScanEngine.Drives();
+        DriveList.ItemsSource = drives;
+        DriveBox.ItemsSource = drives.Select(d => d.Name + "\\").ToList();
+        DriveBox.SelectedItem = FsUtil.SystemDrive;
+        if (DriveBox.SelectedIndex < 0) DriveBox.SelectedIndex = 0;
+
+        if (Sys.IsAdmin)
+        {
+            AdminBtn.Visibility = Visibility.Collapsed;
+            AdminBadge.Visibility = Visibility.Visible;
+        }
+        _ticker.Tick += (_, _) => ShowProgress();
+    }
+
+    async void Scan_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) return;
+        var root = DriveBox.SelectedItem as string ?? FsUtil.SystemDrive;
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        _progress = new ScanProgress();
+        _ticker.Start();
+        try
+        {
+            var result = await Task.Run(() => ScanEngine.Run(root, _progress, _cts.Token));
+            Bind(result);
+            StatusText.Text = $"Tarama bitti ({result.Duration:mm\\:ss}). {result.Items.Count} öğe bulundu. Silmek istediklerinizi işaretleyin.";
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "Tarama durduruldu.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Tarama hatası: " + ex.Message;
+        }
+        finally
+        {
+            _ticker.Stop();
+            SetBusy(false);
+        }
+    }
+
+    void ShowProgress()
+    {
+        var p = _progress;
+        if (p == null) return;
+        var f = p.Folders;
+        StatusText.Text = f != null
+            ? $"{p.Step}…  {f.FilesSeen:N0} dosya, {Fmt.Size(f.BytesSeen)}  —  {f.Current}"
+            : $"{p.Step}…  {p.Detail}";
+    }
+
+    void Cancel_Click(object sender, RoutedEventArgs e) => _cts?.Cancel();
+
+    void SetBusy(bool busy)
+    {
+        _busy = busy;
+        Progress.Visibility = busy ? Visibility.Visible : Visibility.Hidden;
+        ScanBtn.IsEnabled = !busy;
+        DriveBox.IsEnabled = !busy;
+        CancelBtn.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        bool has = !busy && _result != null;
+        ReportBtn.IsEnabled = has;
+        SelectSafeBtn.IsEnabled = has;
+        ClearSelBtn.IsEnabled = has;
+        CleanBtn.IsEnabled = has && Selected().Any();
+    }
+
+    void Bind(ScanResult r)
+    {
+        if (_result != null)
+            foreach (var i in _result.Items) i.PropertyChanged -= Item_PropertyChanged;
+        _result = r;
+        foreach (var i in r.Items) i.PropertyChanged += Item_PropertyChanged;
+
+        DriveList.ItemsSource = r.Drives;
+        EmptyHint.Visibility = Visibility.Collapsed;
+        SummaryPanel.Visibility = Visibility.Visible;
+
+        // Same rule as "Güvenlileri seç": regenerable caches and build output only.
+        bool safe(CleanItem i) => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath;
+        SafeTotal.Text = Fmt.Size(r.Items.Where(safe).Sum(i => i.Size));
+        CautionTotal.Text = Fmt.Size(r.Items.Where(i => i.CanClean && i.Action != CleanAction.Command && !safe(i)).Sum(i => i.Size));
+        AppsTotal.Text = Fmt.Size(r.Apps.Sum(a => a.Size));
+        var drive = r.Drives.FirstOrDefault(d => r.Root.StartsWith(d.Name, StringComparison.OrdinalIgnoreCase));
+        if (r.PreviousFree is long prev && drive != null)
+        {
+            long diff = drive.Free - prev;
+            ChangeTotal.Text = (diff >= 0 ? "+" : "−") + Fmt.Size(Math.Abs(diff));
+            ChangeTotal.Foreground = diff >= 0 ? (System.Windows.Media.Brush)FindResource("Accent") : (System.Windows.Media.Brush)FindResource("Danger");
+            ChangeLabel.Text = $"Boş alan, {r.PreviousTime:dd.MM HH:mm} taramasına göre";
+        }
+        TipList.ItemsSource = r.Tips;
+        TopFolderList.ItemsSource = ReportWriter.TopFolders(r.Tree, 12).ToList();
+
+        string[] cacheCats = r.Items.Select(i => i.Category)
+            .Where(c => c is not (ProjectScanner.Category or UserFileScanner.Downloads or UserFileScanner.Duplicates or UserFileScanner.BigFiles))
+            .Distinct().ToArray();
+        CleanGrid.Show(r.Items.Where(i => cacheCats.Contains(i.Category)), group: true);
+        ProjectGrid.Show(r.Items.Where(i => i.Category == ProjectScanner.Category), group: false);
+        FilesGrid.Show(r.Items.Where(i => i.Category is UserFileScanner.Downloads or UserFileScanner.Duplicates), group: true);
+        BigGrid.Show(r.Items.Where(i => i.Category == UserFileScanner.BigFiles), group: false);
+
+        FolderTree.ItemsSource = new[] { r.Tree };
+
+        var apps = new ListCollectionView(r.Apps);
+        apps.SortDescriptions.Add(new SortDescription(nameof(AppEntry.Size), ListSortDirection.Descending));
+        AppGrid.ItemsSource = apps;
+        AppFilter.Text = "";
+        UpdateSelection();
+    }
+
+    void Item_PropertyChanged(object sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(CleanItem.IsSelected)) UpdateSelection();
+    }
+
+    IEnumerable<CleanItem> Selected() => _result?.Items.Where(i => i.IsSelected) ?? Enumerable.Empty<CleanItem>();
+
+    void UpdateSelection()
+    {
+        var sel = Selected().ToList();
+        if (sel.Count == 0)
+        {
+            SelectionText.Text = "Seçili öğe yok";
+            SelectionDetail.Text = "";
+        }
+        else
+        {
+            SelectionText.Text = $"{sel.Count} öğe seçili  •  {Fmt.Size(sel.Sum(i => i.Size))}";
+            long recycle = sel.Where(i => i.Action == CleanAction.RecycleBin).Sum(i => i.Size);
+            SelectionDetail.Text = recycle > 0 ? $"({Fmt.Size(recycle)} Geri Dönüşüm Kutusuna gidecek)" : "";
+        }
+        CleanBtn.IsEnabled = !_busy && sel.Count > 0;
+    }
+
+    void SelectSafe_Click(object sender, RoutedEventArgs e)
+    {
+        if (_result == null) return;
+        foreach (var i in _result.Items.Where(i => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath))
+            if (!i.NeedsAdmin || Sys.IsAdmin) i.IsSelected = true;
+    }
+
+    void ClearSelection_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var i in Selected().ToList()) i.IsSelected = false;
+    }
+
+    async void Clean_Click(object sender, RoutedEventArgs e)
+    {
+        var sel = Selected().ToList();
+        if (sel.Count == 0 || _busy) return;
+
+        long permanent = sel.Where(i => i.Action is CleanAction.DeleteContents or CleanAction.DeletePath).Sum(i => i.Size);
+        long recycle = sel.Where(i => i.Action == CleanAction.RecycleBin).Sum(i => i.Size);
+        bool emptyBin = sel.Any(i => i.Action == CleanAction.EmptyRecycleBin);
+        var commands = sel.Where(i => i.Action == CleanAction.Command).ToList();
+        var needAdmin = sel.Where(i => i.NeedsAdmin && i.Action != CleanAction.Command).ToList();
+
+        var msg = $"{sel.Count} öğe temizlenecek:\n\n";
+        if (permanent > 0) msg += $"•  {Fmt.Size(permanent)} önbellek / derleme çıktısı KALICI silinecek (programlar yeniden oluşturur)\n";
+        if (recycle > 0) msg += $"•  {Fmt.Size(recycle)} kişisel dosya Geri Dönüşüm Kutusuna taşınacak\n";
+        if (emptyBin) msg += "•  Geri Dönüşüm Kutusu KALICI olarak boşaltılacak\n";
+        foreach (var c in commands) msg += $"•  Açılacak: {c.Title}\n";
+        if (needAdmin.Count > 0 && !Sys.IsAdmin)
+            msg += $"\n{needAdmin.Count} öğe yönetici izni istiyor; uygulama yönetici olarak açılmadığı için bunlar kısmen temizlenebilir.\n";
+        msg += "\nKullanımdaki dosyalar atlanır. Devam edilsin mi?";
+
+        if (MessageBox.Show(this, msg, "Temizliği onayla", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        var drives = _result.Drives.ToDictionary(d => d.Name, d => d.Free);
+        long freedTotal = 0;
+        try
+        {
+            int n = 0;
+            foreach (var item in sel)
+            {
+                n++;
+                StatusText.Text = $"Temizleniyor ({n}/{sel.Count}): {item.Title}";
+                item.Status = "Temizleniyor…";
+                var outcome = await Task.Run(() => Cleaner.Clean(item, _cts.Token));
+                item.Status = outcome.Message;
+                freedTotal += outcome.Freed;
+                if (outcome.Freed > 0 && item.Action != CleanAction.Command) item.Size = Math.Max(0, item.Size - outcome.Freed);
+                item.IsSelected = false;
+            }
+            var now = ScanEngine.Drives();
+            long gained = now.Sum(d => drives.TryGetValue(d.Name, out var before) ? d.Free - before : 0);
+            DriveList.ItemsSource = now;
+            StatusText.Text = $"Temizlik bitti. Silinen/taşınan: {Fmt.Size(freedTotal)}  •  Sürücülerde kazanılan boş alan: {Fmt.Size(Math.Max(0, gained))}";
+            MessageBox.Show(this,
+                $"Temizlik tamamlandı.\n\nSilinen / çöpe taşınan: {Fmt.Size(freedTotal)}\nKazanılan boş alan: {Fmt.Size(Math.Max(0, gained))}" +
+                (recycle > 0 ? "\n\nÇöpe taşınan dosyalar Geri Dönüşüm Kutusu boşaltılınca yer açar." : ""),
+                "Disk Doktor", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "Temizlik durduruldu.";
+        }
+        finally
+        {
+            SetBusy(false);
+            UpdateSelection();
+        }
+    }
+
+    void Report_Click(object sender, RoutedEventArgs e)
+    {
+        if (_result == null) return;
+        try
+        {
+            var path = ReportWriter.Write(_result);
+            StatusText.Text = "Rapor kaydedildi: " + path;
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Rapor kaydedilemedi: " + ex.Message, "Disk Doktor");
+        }
+    }
+
+    void Admin_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Sys.Launch(Environment.ProcessPath, "", elevate: true);
+            Close();
+        }
+        catch (Win32Exception) { /* UAC declined */ }
+    }
+
+    void FolderTree_DoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (FolderTree.SelectedItem is DirNode n) FsUtil.Reveal(n.FullPath);
+        e.Handled = true;
+    }
+
+    void AppFilter_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (AppGrid.ItemsSource is not ListCollectionView view) return;
+        var q = AppFilter.Text.Trim();
+        view.Filter = q.Length == 0 ? null : o => o is AppEntry a &&
+            (a.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase) || a.Publisher.Contains(q, StringComparison.CurrentCultureIgnoreCase));
+    }
+
+    void AppLocation_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is AppEntry a) FsUtil.Reveal(a.Location);
+    }
+
+    void AppUninstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is not AppEntry a) return;
+        var where = a.Source switch
+        {
+            "Steam" => "Steam kaldırma penceresi açılacak.",
+            "Epic" => "Epic Games kütüphanesi açılacak; oyunu oradan '…' > Kaldır ile silin.",
+            _ => "Programın kendi kaldırıcısı açılacak."
+        };
+        if (MessageBox.Show(this, $"{a.Name} ({a.SizeText}) kaldırılsın mı?\n\n{where}", "Uygulamayı kaldır",
+                MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        try { AppScanner.Uninstall(a); }
+        catch (Exception ex) { MessageBox.Show(this, "Kaldırıcı başlatılamadı: " + ex.Message, "Disk Doktor"); }
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        _cts?.Cancel();
+        base.OnClosing(e);
+    }
+}
