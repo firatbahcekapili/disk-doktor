@@ -54,12 +54,10 @@ DiskDoktor.exe --rapor C:\ D:\raporlar\disk.html
 ## 📱 Android uygulaması
 
 <p align="center">
-  <img src="docs/android-gruplar.png" width="420" alt="Temizlenebilecekler">
-  <img src="docs/android-onay.png" width="420" alt="Silme onayı">
-</p>
-<p align="center">
-  <img src="docs/android-ozet.png" width="420" alt="Depolama özeti">
-  <img src="docs/android-uygulamalar.png" width="420" alt="Uygulamalar">
+  <img src="docs/android-ozet.png" width="200" alt="Depolama özeti">
+  <img src="docs/android-gruplar.png" width="200" alt="Temizlenebilecekler">
+  <img src="docs/android-onay.png" width="200" alt="Silme onayı">
+  <img src="docs/android-uygulamalar.png" width="200" alt="Uygulamalar">
 </p>
 
 - **Ne yer kaplıyor?** Görsel, video, ses, belge, APK ve arşiv dağılımı

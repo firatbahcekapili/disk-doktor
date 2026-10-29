@@ -176,7 +176,8 @@ public class MainActivity extends Activity {
             View row = inf.inflate(R.layout.row_group, groups, false);
             ((TextView) row.findViewById(R.id.title)).setText(g.title);
             ((TextView) row.findViewById(R.id.subtitle)).setText(g.items.isEmpty() ? "Bulunamadı" : g.items.size() + " öğe");
-            long total = g.total();
+            // Nested folders overlap, so their sum means nothing; show only the count there.
+            long total = g.deletable ? g.total() : 0;
             ((TextView) row.findViewById(R.id.size)).setText(total == 0 ? "" : Fmt.size(total));
             if (!g.items.isEmpty())
                 row.setOnClickListener(v -> startActivity(new Intent(this, ItemsActivity.class).putExtra(ItemsActivity.EXTRA_GROUP, g.key)));
