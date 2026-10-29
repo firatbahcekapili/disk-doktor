@@ -62,12 +62,15 @@ final class Store {
                     io.put("path", i.path).put("title", i.title).put("size", i.size).put("modified", i.modified)
                       .put("isDir", i.isDir).put("contentsOnly", i.contentsOnly).put("subtitle", i.subtitle);
                     if (i.keepPath != null) io.put("keepPath", i.keepPath);
+                    if (i.recommended) io.put("recommended", true).put("reason", i.reason);
                     items.put(io);
                 }
                 go.put("items", items);
                 groups.put(go);
             }
             o.put("groups", groups);
+            o.put("growth", new JSONArray(r.growth));
+            o.put("forecast", r.forecast);
 
             File target = new File(context.getFilesDir(), FILE);
             File tmp = new File(context.getFilesDir(), FILE + ".tmp");
@@ -114,10 +117,15 @@ final class Store {
                             io.getLong("size"), io.getLong("modified"), io.getBoolean("isDir"), io.getBoolean("contentsOnly"));
                     i.subtitle = io.optString("subtitle");
                     i.keepPath = io.has("keepPath") ? io.getString("keepPath") : null;
+                    i.recommended = io.optBoolean("recommended");
+                    i.reason = io.optString("reason");
                     g.items.add(i);
                 }
                 r.groups.add(g);
             }
+            JSONArray growth = o.optJSONArray("growth");
+            if (growth != null) for (int k = 0; k < growth.length(); k++) r.growth.add(growth.getString(k));
+            r.forecast = o.optString("forecast");
             r.restored = true;
             return r;
         } catch (Exception e) {

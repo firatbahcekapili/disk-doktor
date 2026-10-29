@@ -58,7 +58,7 @@
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn Header="İşlem" Binding="{Binding ActionText}" Width="120" IsReadOnly="True">
+            <DataGridTextColumn Header="İşlem" Binding="{Binding ActionText}" Width="105" IsReadOnly="True">
                 <DataGridTextColumn.ElementStyle>
                     <Style TargetType="TextBlock">
                         <Setter Property="Foreground" Value="#64748B"/>
@@ -66,7 +66,25 @@
                     </Style>
                 </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
-            <DataGridTemplateColumn Header="Açıklama" Width="3*" MinWidth="160" SortMemberPath="Description">
+            <DataGridTemplateColumn Header="Neden" Width="2*" MinWidth="140" SortMemberPath="Recommended">
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding ReasonText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Reason}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="#64748B"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Recommended}" Value="True">
+                                            <Setter Property="Foreground" Value="#15803D"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            <DataGridTemplateColumn Header="Açıklama" Width="2.4*" MinWidth="140" SortMemberPath="Description">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                         <TextBlock Text="{Binding Description}" TextTrimming="CharacterEllipsis" Foreground="#475569" ToolTip="{Binding Description}"/>
@@ -74,7 +92,7 @@
                 </DataGridTemplateColumn.CellTemplate>
             </DataGridTemplateColumn>
             <DataGridTextColumn Header="Tarih" Binding="{Binding ModifiedText}" SortMemberPath="Modified" Width="84" IsReadOnly="True"/>
-            <DataGridTextColumn Header="Durum" Binding="{Binding Status}" Width="1.2*" IsReadOnly="True"/>
+            <DataGridTextColumn Header="Durum" Binding="{Binding Status}" Width="1*" IsReadOnly="True"/>
             <DataGridTemplateColumn Width="76" CanUserSort="False">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>

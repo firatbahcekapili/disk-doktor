@@ -31,6 +31,9 @@
         <Border DockPanel.Dock="Top" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="20,12">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox x:Name="MonitorBox" Content="Günlük otomatik kontrol" VerticalAlignment="Center" Margin="0,0,16,0"
+                              Click="Monitor_Click"
+                              ToolTip="Windows her gün 13:00'te Disk Doktor'u arka planda çalıştırır: önbellekleri ölçer, değişimi kaydeder, disk dolmak üzereyse ya da bir şey çok büyüdüyse bildirim gösterir. Hiçbir şey silmez."/>
                     <TextBlock Text="Sürücü" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,6,0"/>
                     <ComboBox x:Name="DriveBox" Width="80" VerticalContentAlignment="Center" Padding="8,5"/>
                     <Button x:Name="RefreshBtn" Content="Hızlı Yenile" Click="Refresh_Click" IsEnabled="False" Margin="10,0,0,0"
@@ -58,8 +61,8 @@
         <Border DockPanel.Dock="Bottom" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="20,10">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button x:Name="SelectSafeBtn" Content="Güvenlileri seç" Click="SelectSafe_Click" IsEnabled="False"
-                            ToolTip="Önbellekleri ve derleme çıktılarını seçer. Kişisel dosyalar seçilmez."/>
+                    <Button x:Name="SelectSafeBtn" Content="★ Akıllı seçim" Click="SelectSafe_Click" IsEnabled="False"
+                            ToolTip="Önbellekleri, uzun süredir dokunulmayan projelerin çıktılarını, zaten kurulu programların kurulum dosyalarını ve kopyaları seçer. Her birinin nedeni 'Neden' sütununda yazar."/>
                     <Button x:Name="ClearSelBtn" Content="Seçimi kaldır" Click="ClearSelection_Click" IsEnabled="False"/>
                     <Button x:Name="CleanBtn" Content="Seçilenleri Temizle" Style="{StaticResource Primary}" Click="Clean_Click" IsEnabled="False" Margin="12,0,0,0"/>
                 </StackPanel>
@@ -120,7 +123,7 @@
                             <UniformGrid Columns="4" Margin="0,6,0,0">
                                 <Border Style="{StaticResource LinkCard}" Tag="Clean" MouseLeftButtonUp="Card_Click" Padding="16,12" Margin="0,0,10,10">
                                     <StackPanel>
-                                        <TextBlock Text="Güvenle temizlenebilir" Foreground="#64748B"/>
+                                        <TextBlock Text="Akıllı seçimin önerdiği" Foreground="#64748B"/>
                                         <TextBlock x:Name="SafeTotal" FontSize="24" FontWeight="SemiBold" Foreground="#16A34A"/>
                                         <TextBlock Text="Önbellekleri göster ›" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
@@ -136,14 +139,14 @@
                                     <StackPanel>
                                         <TextBlock Text="Uygulama ve oyunlar" Foreground="#64748B"/>
                                         <TextBlock x:Name="AppsTotal" FontSize="24" FontWeight="SemiBold"/>
-                                        <TextBlock Text="Uygulamaları göster ›" Style="{StaticResource CardHint}"/>
+                                        <TextBlock x:Name="AppsHint" Text="Uygulamaları göster ›" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource LinkCard}" Tag="Folders" MouseLeftButtonUp="Card_Click" Padding="16,12" Margin="0,0,10,10">
                                     <StackPanel>
-                                        <TextBlock x:Name="ChangeLabel" Text="Son taramadan beri" Foreground="#64748B" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock x:Name="ChangeTotal" FontSize="24" FontWeight="SemiBold" Text="—"/>
-                                        <TextBlock Text="Klasörleri göster ›" Style="{StaticResource CardHint}"/>
+                                        <TextBlock Text="Disk dolma tahmini" Foreground="#64748B"/>
+                                        <TextBlock x:Name="ForecastTotal" FontSize="24" FontWeight="SemiBold" Text="—"/>
+                                        <TextBlock x:Name="ChangeLabel" Foreground="#64748B" FontSize="12" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                 </Border>
                             </UniformGrid>
@@ -174,6 +177,41 @@
                                     </ItemsControl>
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Neler büyüdü?" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                    <Border Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="6" Margin="0,0,0,16">
+                                        <StackPanel>
+                                            <TextBlock x:Name="GrowthEmpty" Margin="8,6" Foreground="#64748B" TextWrapping="Wrap"/>
+                                            <ItemsControl x:Name="GrowthList">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border CornerRadius="6" Padding="8,5" Cursor="Hand" MouseLeftButtonUp="Growth_Click">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="Background" Value="Transparent"/>
+                                                                    <Style.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter Property="Background" Value="{StaticResource AccentSoft}"/>
+                                                                        </Trigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="90"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel>
+                                                                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Path}"/>
+                                                                    <TextBlock Text="{Binding Detail}" Foreground="#64748B" FontSize="11"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding DeltaText}" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="#DC2626"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
                                     <TextBlock Text="En büyük klasörler" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
                                     <Border Background="White" BorderBrush="#E3E8EF" BorderThickness="1" CornerRadius="10" Padding="6">
                                         <ItemsControl x:Name="TopFolderList">
@@ -299,7 +337,7 @@
                     </DockPanel>
                     <DataGrid x:Name="AppGrid" IsReadOnly="True" SelectionMode="Single">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Ad" Binding="{Binding Name}" Width="3*"/>
+                            <DataGridTextColumn Header="Ad" Binding="{Binding Name}" Width="2.4*"/>
                             <DataGridTextColumn Header="Kaynak" Binding="{Binding Source}" Width="80"/>
                             <DataGridTextColumn Header="Boyut" Binding="{Binding SizeText}" SortMemberPath="Size" Width="90">
                                 <DataGridTextColumn.ElementStyle>
@@ -309,9 +347,22 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Header="Yayıncı" Binding="{Binding Publisher}" Width="1.5*"/>
+                            <DataGridTextColumn Header="Yayıncı" Binding="{Binding Publisher}" Width="1*"/>
                             <DataGridTextColumn Header="Kurulum" Binding="{Binding InstallDate}" Width="90"/>
-                            <DataGridTextColumn Header="Son oynanma" Binding="{Binding LastUsed}" Width="100"/>
+                            <DataGridTextColumn Header="Son kullanım" Binding="{Binding LastUsed}" SortMemberPath="LastUsedDate" Width="95"/>
+                            <DataGridTextColumn Header="Durum" Binding="{Binding UsageText}" SortMemberPath="IdleDays" Width="1.8*" MinWidth="210">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#64748B"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsUnused}" Value="True">
+                                                <Setter Property="Foreground" Value="#D97706"/>
+                                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
                             <DataGridTemplateColumn Width="150" CanUserSort="False">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>

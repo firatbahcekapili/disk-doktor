@@ -22,4 +22,14 @@
     <Resource Include="app.ico" />
   </ItemGroup>
 
+  <!-- WinForms only for the tray notification of the background check; kept out of the global usings
+       so its types do not clash with WPF's. -->
+  <PropertyGroup>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
 </Project>

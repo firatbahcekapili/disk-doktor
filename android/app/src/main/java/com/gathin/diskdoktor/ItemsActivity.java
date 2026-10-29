@@ -66,14 +66,29 @@ public class ItemsActivity extends Activity {
         });
 
         findViewById(R.id.bottomBar).setVisibility(group.deletable ? View.VISIBLE : View.GONE);
+        // Steps through: recommended → all → none.
         selectAllButton.setOnClickListener(v -> {
-            boolean all = allSelected();
-            for (ScanResult.FileItem i : items) i.selected = !all;
+            if (offerRecommended()) {
+                for (ScanResult.FileItem i : items) i.selected = i.recommended;
+            } else {
+                boolean all = allSelected();
+                for (ScanResult.FileItem i : items) i.selected = !all;
+            }
             adapter.notifyDataSetChanged();
             updateBar();
         });
         actionButton.setOnClickListener(v -> confirmDelete());
         updateBar();
+    }
+
+    /** Nothing picked yet and some items are recommended. */
+    private boolean offerRecommended() {
+        boolean any = false;
+        for (ScanResult.FileItem i : items) {
+            if (i.selected) return false;
+            any |= i.recommended;
+        }
+        return any;
     }
 
     private boolean allSelected() {
@@ -96,7 +111,7 @@ public class ItemsActivity extends Activity {
         for (ScanResult.FileItem i : sel) s += i.size;
         actionButton.setEnabled(!sel.isEmpty() && !busy);
         actionButton.setText(sel.isEmpty() ? "Sil" : "Sil (" + Fmt.size(s) + ")");
-        selectAllButton.setText(allSelected() ? "Seçimi kaldır" : "Tümünü seç");
+        selectAllButton.setText(offerRecommended() ? "★ Önerilenleri seç" : allSelected() ? "Seçimi kaldır" : "Tümünü seç");
         findViewById(R.id.empty).setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
         ((TextView) findViewById(R.id.empty)).setText("Burada silinecek bir şey kalmadı.");
     }
@@ -183,7 +198,13 @@ public class ItemsActivity extends Activity {
             check.setVisibility(group.deletable ? View.VISIBLE : View.GONE);
             check.setChecked(i.selected);
             ((TextView) v.findViewById(R.id.title)).setText(i.title);
-            ((TextView) v.findViewById(R.id.subtitle)).setText(i.subtitle);
+            TextView sub = v.findViewById(R.id.subtitle);
+            if (i.reason != null && !i.reason.isEmpty()) {
+                sub.setText((i.recommended ? "★ " : "") + i.reason + "\n" + i.subtitle);
+                sub.setMaxLines(3);
+            } else {
+                sub.setText(i.subtitle);
+            }
             ((TextView) v.findViewById(R.id.size)).setText(i.size > 0 ? Fmt.size(i.size) : "");
             return v;
         }

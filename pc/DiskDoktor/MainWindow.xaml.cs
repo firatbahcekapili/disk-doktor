@@ -46,6 +46,9 @@ public partial class MainWindow : Window
     async Task RestoreAsync()
     {
         StatusText.Text = "Son tarama yükleniyor…";
+        _monitorBusy = true;
+        MonitorBox.IsChecked = await Task.Run(Scanning.Monitor.IsEnabled);
+        _monitorBusy = false;
         var saved = await Task.Run(ScanStore.Load);
         if (saved == null)
         {
@@ -206,25 +209,24 @@ public partial class MainWindow : Window
         var r = _result;
         DriveList.ItemsSource = r.Drives;
 
-        // Same rule as "Güvenlileri seç": regenerable caches and build output only.
-        bool safe(CleanItem i) => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath;
-        SafeTotal.Text = Fmt.Size(r.Items.Where(safe).Sum(i => i.Size));
-        CautionTotal.Text = Fmt.Size(r.Items.Where(i => i.CanClean && i.Action != CleanAction.Command && !safe(i)).Sum(i => i.Size));
+        // Same rule as "Akıllı seçim".
+        SafeTotal.Text = Fmt.Size(r.Items.Where(Smart).Sum(i => i.Size));
+        CautionTotal.Text = Fmt.Size(r.Items.Where(i => i.CanClean && i.Action != CleanAction.Command && !i.Recommended).Sum(i => i.Size));
         AppsTotal.Text = Fmt.Size(r.Apps.Sum(a => a.Size));
-        var drive = r.Drives.FirstOrDefault(d => r.Root.StartsWith(d.Name, StringComparison.OrdinalIgnoreCase));
-        if (r.PreviousFree is long prev && drive != null)
-        {
-            long diff = drive.Free - prev;
-            ChangeTotal.Text = (diff >= 0 ? "+" : "−") + Fmt.Size(Math.Abs(diff));
-            ChangeTotal.Foreground = (System.Windows.Media.Brush)FindResource(diff >= 0 ? "Accent" : "Danger");
-            ChangeLabel.Text = $"Boş alan, {r.PreviousTime:dd.MM HH:mm} taramasına göre";
-        }
-        else
-        {
-            ChangeTotal.Text = drive != null ? Fmt.Size(drive.Free) : "—";
-            ChangeTotal.Foreground = (System.Windows.Media.Brush)FindResource("Ink");
-            ChangeLabel.Text = "Boş alan";
-        }
+        var unused = r.Apps.Where(a => a.IsUnused).ToList();
+        AppsHint.Text = unused.Count > 0 ? $"{unused.Count} tanesi {AppEntry.UnusedDays}+ gündür kullanılmıyor ›" : "Uygulamaları göster ›";
+
+        var f = r.Forecast;
+        ForecastTotal.Text = f?.Headline ?? "—";
+        ForecastTotal.Foreground = (System.Windows.Media.Brush)FindResource(f?.DaysToFull < 60 ? "Danger" : "Ink");
+        ChangeLabel.Text = f?.Detail ?? "";
+        ChangeLabel.ToolTip = f?.Detail;
+
+        GrowthList.ItemsSource = r.Growth;
+        GrowthEmpty.Visibility = r.Growth.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        GrowthEmpty.Text = r.PreviousTime == null && r.RefreshTime == null
+            ? "Karşılaştırma için bir sonraki taramayı bekliyor. Günlük otomatik kontrol açıksa kendiliğinden birikir."
+            : "Son kayıttan beri dikkat çekecek kadar büyüyen bir şey yok.";
         TipList.ItemsSource = r.Tips;
         TopFolderList.ItemsSource = ReportWriter.TopFolders(r.Tree, 12).ToList();
     }
@@ -309,11 +311,53 @@ public partial class MainWindow : Window
         CleanBtn.IsEnabled = !_busy && sel.Count > 0;
     }
 
+    static bool Smart(CleanItem i) => i.Recommended && i.CanClean && (!i.NeedsAdmin || Sys.IsAdmin);
+
     void SelectSafe_Click(object sender, RoutedEventArgs e)
     {
         if (_result == null) return;
-        foreach (var i in _result.Items.Where(i => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath))
-            if (!i.NeedsAdmin || Sys.IsAdmin) i.IsSelected = true;
+        var picked = _result.Items.Where(Smart).ToList();
+        foreach (var i in picked) i.IsSelected = true;
+        StatusText.Text = $"Akıllı seçim: {picked.Count} öğe, {Fmt.Size(picked.Sum(i => i.Size))}. Her birinin nedeni 'Neden' sütununda; istemediklerinizin işaretini kaldırabilirsiniz.";
+    }
+
+    // ---- background check and growth ----
+
+    bool _monitorBusy;
+
+    async void Monitor_Click(object sender, RoutedEventArgs e)
+    {
+        if (_monitorBusy) return;
+        _monitorBusy = true;
+        bool want = MonitorBox.IsChecked == true;
+        bool ok = await Task.Run(() => want ? Scanning.Monitor.Enable() : Scanning.Monitor.Disable());
+        if (!ok)
+        {
+            MonitorBox.IsChecked = !want;
+            MessageBox.Show(this, "Görev Zamanlayıcı ayarı değiştirilemedi.", "Disk Doktor");
+        }
+        else
+            StatusText.Text = want
+                ? "Günlük otomatik kontrol açıldı: her gün 13:00'te arka planda kontrol edilir, gerekirse bildirim gelir."
+                : "Günlük otomatik kontrol kapatıldı.";
+        _monitorBusy = false;
+    }
+
+    void Growth_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is not GrowthEntry g || _result == null) return;
+        if (!g.IsFolder) { Go(Destination.Clean); return; }
+        var node = Find(_result.Tree, g.Path);
+        if (node != null) ShowInTree(node); else Go(Destination.Folders);
+    }
+
+    static DirNode Find(DirNode n, string path)
+    {
+        if (n.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase) && !n.IsFilesBucket) return n;
+        foreach (var c in n.Children)
+            if (!c.IsFilesBucket && (c.FullPath.Equals(path, StringComparison.OrdinalIgnoreCase) || FsUtil.IsUnder(path, c.FullPath)))
+                return Find(c, path);
+        return null;
     }
 
     void ClearSelection_Click(object sender, RoutedEventArgs e)
@@ -368,7 +412,11 @@ public partial class MainWindow : Window
             _result.Tips = ScanEngine.Tips(_result);
             UpdateSummary();
             var snapshot = _result;
-            _ = Task.Run(() => ScanStore.Save(snapshot));
+            _ = Task.Run(() =>
+            {
+                Insights.RecordFree(snapshot);
+                ScanStore.Save(snapshot);
+            });
             StatusText.Text = $"Temizlik bitti. Silinen/taşınan: {Fmt.Size(freedTotal)}  •  Sürücülerde kazanılan boş alan: {Fmt.Size(Math.Max(0, gained))}";
             MessageBox.Show(this,
                 $"Temizlik tamamlandı.\n\nSilinen / çöpe taşınan: {Fmt.Size(freedTotal)}\nKazanılan boş alan: {Fmt.Size(Math.Max(0, gained))}" +

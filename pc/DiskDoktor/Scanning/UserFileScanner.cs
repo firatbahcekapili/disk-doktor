@@ -25,20 +25,46 @@ public static class UserFileScanner
         return "Dosya";
     }
 
-    public static List<CleanItem> ScanDownloads(CancellationToken ct)
+    public static List<CleanItem> ScanDownloads(IReadOnlyList<AppEntry> apps, CancellationToken ct)
     {
         var items = new List<CleanItem>();
         var dir = KnownFolders.Downloads;
         if (!Directory.Exists(dir)) return items;
-        foreach (var e in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", FsUtil.Flat))
+        var entries = new DirectoryInfo(dir).EnumerateFileSystemInfos("*", FsUtil.Flat)
+            .Where(e => (e.Attributes & FileAttributes.ReparsePoint) == 0).ToList();
+        var folderNames = new HashSet<string>(entries.OfType<DirectoryInfo>().Select(d => d.Name), StringComparer.OrdinalIgnoreCase);
+        var appKeys = apps.Select(a => (app: a, key: Joined(Tokens(a.Name)))).Where(x => x.key.Length >= 3).ToList();
+
+        // Installers of the same program, newest first, to spot older versions.
+        var newestInstaller = entries.OfType<FileInfo>()
+            .Where(f => Installers.Contains(f.Extension.ToLowerInvariant()))
+            .GroupBy(f => Joined(Tokens(f.Name).Take(2)))
+            .Where(g => g.Key.Length >= 3)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.LastWriteTime).First().FullName);
+
+        foreach (var e in entries)
         {
             ct.ThrowIfCancellationRequested();
-            if ((e.Attributes & FileAttributes.ReparsePoint) != 0) continue;
             bool isDir = e is DirectoryInfo;
             long size = isDir ? FsUtil.Size(e.FullName, 0, ct) : ((FileInfo)e).Length;
             if (size < 5L << 20) continue;
             var type = TypeOf(e.FullName, isDir);
             int age = (int)(DateTime.Now - e.LastWriteTime).TotalDays;
+            var ext = isDir ? "" : Path.GetExtension(e.Name).ToLowerInvariant();
+            string reason = "";
+
+            if (Installers.Contains(ext) && ext != ".apk" && ext != ".xapk")
+            {
+                var key = Joined(Tokens(e.Name).Take(2));
+                var installed = key.Length >= 3 ? appKeys.FirstOrDefault(x => SameProgram(key, x.key)).app : null;
+                if (installed != null)
+                    reason = $"Program zaten kurulu: {installed.Name}";
+                else if (newestInstaller.TryGetValue(key, out var newest) && !newest.Equals(e.FullName, StringComparison.OrdinalIgnoreCase))
+                    reason = $"Daha yeni sürümü de indirilmiş: {Path.GetFileName(newest)}";
+            }
+            else if (Archives.Contains(ext) && folderNames.Contains(Path.GetFileNameWithoutExtension(e.Name)))
+                reason = "Arşiv zaten açılmış (yanında aynı adlı klasör var)";
+
             items.Add(new CleanItem
             {
                 Category = Downloads,
@@ -49,10 +75,37 @@ public static class UserFileScanner
                 Paths = { e.FullName },
                 Size = size,
                 Modified = e.LastWriteTime,
+                Recommended = reason.Length > 0,
+                Reason = reason.Length > 0 ? reason : age >= 180 ? $"{age} gündür duruyor" : "",
             });
         }
         return items.OrderByDescending(i => i.Size).ToList();
     }
+
+    static readonly HashSet<string> NameNoise = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "setup", "installer", "install", "x64", "x86", "amd64", "arm64", "win", "win64", "win32", "windows", "portable",
+        "latest", "release", "full", "offline", "online", "user", "system", "stable", "beta", "version", "update", "bit",
+        "ce", "ue", "the", "for", "and", "inc", "corporation", "llc", "ltd",
+    };
+
+    /// <summary>"OllamaSetup-1.2_x64.exe" → [ollama]; "GitHub Desktop" → [github, desktop].</summary>
+    static List<string> Tokens(string name)
+    {
+        var stem = Path.HasExtension(name) && name.LastIndexOf('.') > name.Length - 6 ? Path.GetFileNameWithoutExtension(name) : name;
+        stem = System.Text.RegularExpressions.Regex.Replace(stem, "([a-z])([A-Z])", "$1 $2");
+        return System.Text.RegularExpressions.Regex.Split(stem.ToLowerInvariant(), @"[^\p{L}0-9]+")
+            .Where(t => t.Length >= 2 && !NameNoise.Contains(t) && !t.All(char.IsDigit) && !System.Text.RegularExpressions.Regex.IsMatch(t, @"^v?\d"))
+            .ToList();
+    }
+
+    static string Joined(IEnumerable<string> tokens) => string.Concat(tokens);
+
+    /// <summary>Comparable key of a program or file name: "GitHubDesktopSetup-x64.exe" and "GitHub Desktop" → "githubdesktop".</summary>
+    internal static string ProgramKey(string name, int maxTokens = 2) => Joined(Tokens(name).Take(maxTokens));
+
+    internal static bool SameProgram(string file, string app) =>
+        file == app || (file.Length >= 5 && app.StartsWith(file)) || (app.Length >= 5 && file.StartsWith(app));
 
     // Personal area: outside Windows, program folders, AppData and game libraries.
     public static bool IsUserArea(string path)
@@ -173,6 +226,8 @@ public static class UserFileScanner
                         Action = CleanAction.RecycleBin,
                         Paths = { dup.Path },
                         KeepPath = keep.Path,
+                        Recommended = true,
+                        Reason = "Birebir aynısı başka yerde duruyor",
                         Size = dup.Size,
                         Modified = dup.Modified,
                     });

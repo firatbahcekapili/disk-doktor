@@ -53,15 +53,16 @@ public static class ScanEngine
 
         p.Step = "İndirilenler inceleniyor";
         p.Detail = "";
-        result.Items.AddRange(UserFileScanner.ScanDownloads(ct));
+        result.Items.AddRange(UserFileScanner.ScanDownloads(result.Apps, ct));
 
         p.Step = "Kopya dosyalar karşılaştırılıyor";
         result.Items.AddRange(UserFileScanner.FindDuplicates(folders.DuplicateCandidates, ct, s => p.Detail = s));
         result.Items.AddRange(UserFileScanner.BigFileItems(folders.BigFiles));
 
-        result.Tips = Tips(result);
         result.Duration = sw.Elapsed;
         SaveHistory(result);
+        Insights.Update(result, full: true);
+        result.Tips = Tips(result);
         ScanStore.Save(result);
         return result;
     }
@@ -96,12 +97,13 @@ public static class ScanEngine
             r.Items.Add(i);
         }
 
-        p.Step = "İndirilenler inceleniyor";
-        r.Items.AddRange(UserFileScanner.ScanDownloads(ct));
-
         p.Step = "Uygulamalar güncelleniyor";
         r.Apps = AppScanner.Scan(TreeSizes(r.Tree), ct);
 
+        p.Step = "İndirilenler inceleniyor";
+        r.Items.AddRange(UserFileScanner.ScanDownloads(r.Apps, ct));
+
+        Insights.Update(r, full: false);
         r.Tips = Tips(r);
         ScanStore.Save(r);
         return r;
@@ -124,13 +126,31 @@ public static class ScanEngine
     public static List<Tip> Tips(ScanResult r)
     {
         var tips = new List<Tip>();
-        long safe = r.Items.Where(i => i.Safety == Safety.Safe && i.Action is CleanAction.DeleteContents or CleanAction.DeletePath).Sum(i => i.Size);
-        if (safe > 0)
-            tips.Add(new() { Title = $"{Fmt.Size(safe)} güvenle temizlenebilir", Text = "Alt bardaki 'Güvenlileri seç' ile önbellekleri ve derleme çıktılarını seçip temizleyebilirsiniz.", Target = Destination.Clean });
+        var f = r.Forecast;
+        if (f?.DaysToFull is double days && days < 90)
+            tips.Add(new() { Title = $"Bu hızla disk yaklaşık {days:0} gün içinde dolacak", Text = f.Detail + " Neyin büyüdüğünü 'Neler büyüdü?' bölümünde görün.", Target = Destination.Folders });
 
-        var games = r.Apps.Where(a => a.Source is "Steam" or "Epic" && a.Size > 10L << 30).ToList();
-        if (games.Count > 0)
-            tips.Add(new() { Title = $"Oyunlar {Fmt.Size(games.Sum(a => a.Size))} kaplıyor", Text = "Oynamadığınız oyunları Uygulamalar sekmesinden kaldırın. Steam ve Epic oyunları sonra tekrar indirilebilir.", Target = Destination.Apps });
+        var top = r.Growth.FirstOrDefault();
+        if (top != null)
+            tips.Add(new() { Title = $"En çok büyüyen: {Path.GetFileName(top.Title.TrimEnd('\\'))} ({top.DeltaText})", Text = $"{top.Since:dd.MM.yyyy} tarihinden beri. {(top.IsFolder ? top.Path : "Önbellek, Temizlik sekmesinde")}.", Target = top.IsFolder ? Destination.Folders : Destination.Clean });
+
+        var picked = r.Items.Where(i => i.Recommended && i.CanClean).ToList();
+        if (picked.Count > 0)
+            tips.Add(new() { Title = $"Akıllı seçim {Fmt.Size(picked.Sum(i => i.Size))} öneriyor", Text = "Önbellekler, uzun süredir dokunulmayan projelerin çıktıları, zaten kurulu programların kurulum dosyaları ve kopyalar. Alt bardaki 'Akıllı seçim' ile seçip nedenlerini görebilirsiniz.", Target = Destination.Clean });
+
+        var unused = r.Apps.Where(a => a.IsUnused).ToList();
+        if (unused.Count > 0)
+            tips.Add(new() { Title = $"{unused.Count} uygulama {AppEntry.UnusedDays}+ gündür kullanılmıyor ({Fmt.Size(unused.Sum(a => a.Size))})", Text = string.Join(", ", unused.OrderByDescending(a => a.Size).Take(4).Select(a => a.Name)) + (unused.Count > 4 ? "…" : ""), Target = Destination.Apps });
+        else
+        {
+            var games = r.Apps.Where(a => a.Source is "Steam" or "Epic" && a.Size > 10L << 30).ToList();
+            if (games.Count > 0)
+                tips.Add(new() { Title = $"Oyunlar {Fmt.Size(games.Sum(a => a.Size))} kaplıyor", Text = "Oynamadığınız oyunları Uygulamalar sekmesinden kaldırın. Steam ve Epic oyunları sonra tekrar indirilebilir.", Target = Destination.Apps });
+        }
+
+        var installers = r.Items.Where(i => i.Category == UserFileScanner.Downloads && i.Recommended).ToList();
+        if (installers.Count > 0)
+            tips.Add(new() { Title = $"İndirilenler'de {installers.Count} gereksiz dosya ({Fmt.Size(installers.Sum(i => i.Size))})", Text = "Programı zaten kurulu olan kurulum dosyaları, eski sürümler ve açılmış arşivler.", Target = Destination.Files });
 
         var dups = r.Items.Where(i => i.Category == UserFileScanner.Duplicates).ToList();
         if (dups.Count > 0)

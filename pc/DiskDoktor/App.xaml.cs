@@ -25,8 +25,45 @@ public partial class App : Application
             return;
         }
 
+        // Daily background check from Task Scheduler:  DiskDoktor.exe --izle
+        if (e.Args.Length > 0 && e.Args[0] is "--izle" or "--monitor")
+        {
+            int code = 0;
+            try
+            {
+                var alerts = Scanning.Monitor.Check();
+                if (alerts.Count > 0) Notify(string.Join("\n", alerts));
+            }
+            catch { code = 1; }
+            Shutdown(code);
+            return;
+        }
+
         base.OnStartup(e);
         new MainWindow().Show();
+    }
+
+    /// <summary>Shows a Windows notification; clicking it opens Disk Doktor.</summary>
+    static void Notify(string text)
+    {
+        using var icon = new System.Windows.Forms.NotifyIcon
+        {
+            Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath),
+            Text = "Disk Doktor",
+            Visible = true,
+        };
+        bool done = false;
+        icon.BalloonTipClicked += (_, _) => { Sys.Launch(Environment.ProcessPath); done = true; };
+        icon.BalloonTipClosed += (_, _) => done = true;
+        icon.ShowBalloonTip(15000, "Disk Doktor", text.Length > 250 ? text[..250] : text, System.Windows.Forms.ToolTipIcon.Warning);
+        // Keep a message loop alive while the notification is on screen so a click is received.
+        var until = DateTime.Now.AddSeconds(20);
+        while (!done && DateTime.Now < until)
+        {
+            System.Windows.Forms.Application.DoEvents();
+            Thread.Sleep(100);
+        }
+        icon.Visible = false;
     }
 }
 

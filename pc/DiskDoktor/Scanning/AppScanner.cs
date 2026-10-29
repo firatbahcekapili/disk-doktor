@@ -36,7 +36,261 @@ public static class AppScanner
                 if (measured > 0) a.Size = measured;
             });
 
+        ApplyLaunchRecord(apps);
         return apps.OrderByDescending(a => a.Size).ToList();
+    }
+
+    // ---- last use: Windows' UserAssist launch record ----
+
+    // Known-folder GUIDs Windows writes in place of the folder path.
+    static readonly Dictionary<string, Environment.SpecialFolder> KnownFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["{6D809377-6AF0-444B-8957-A3773F02200E}"] = Environment.SpecialFolder.ProgramFiles,
+        ["{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}"] = Environment.SpecialFolder.ProgramFilesX86,
+        ["{F38BF404-1D43-42F2-9305-67DE0B28FC23}"] = Environment.SpecialFolder.Windows,
+        ["{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}"] = Environment.SpecialFolder.System,
+        ["{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}"] = Environment.SpecialFolder.SystemX86,
+        ["{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"] = Environment.SpecialFolder.LocalApplicationData,
+        ["{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}"] = Environment.SpecialFolder.ApplicationData,
+        ["{5E6C858F-0E22-4760-9AFE-EA3317B67173}"] = Environment.SpecialFolder.UserProfile,
+        ["{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"] = Environment.SpecialFolder.DesktopDirectory,
+        ["{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}"] = Environment.SpecialFolder.Programs,
+        ["{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}"] = Environment.SpecialFolder.CommonPrograms,
+    };
+
+    // Taskbar pins are recorded under this GUID.
+    const string UserPinnedGuid = "{9E3995AB-1F9C-4F13-B827-48B24B6C7174}";
+    static readonly string UserPinned = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        @"Microsoft\Internet Explorer\Quick Launch\User Pinned");
+
+    /// <summary>Target of a .lnk shortcut, through the Windows Script Host shell object.</summary>
+    static string ShortcutTarget(dynamic shell, string lnk)
+    {
+        try { return File.Exists(lnk) ? (string)shell.CreateShortcut(lnk).TargetPath : null; }
+        catch { return null; }
+    }
+
+    /// <summary>Executable path → last time the user started it (from Explorer, Start or the taskbar).</summary>
+    static Dictionary<string, DateTime> LaunchRecord()
+    {
+        var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var ua = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist");
+            if (ua == null) return map;
+            foreach (var guid in ua.GetSubKeyNames())
+            {
+                using var count = ua.OpenSubKey(guid + @"\Count");
+                if (count == null) continue;
+                foreach (var valueName in count.GetValueNames())
+                {
+                    if (count.GetValue(valueName) is not byte[] data || data.Length < 68) continue;
+                    long ft = BitConverter.ToInt64(data, 60);
+                    if (ft <= 0) continue;
+                    var path = Rot13(valueName);
+                    if (path.StartsWith(UserPinnedGuid, StringComparison.OrdinalIgnoreCase))
+                        path = UserPinned + path[UserPinnedGuid.Length..];
+                    foreach (var (g, folder) in KnownFolders)
+                        if (path.StartsWith(g, StringComparison.OrdinalIgnoreCase))
+                        {
+                            path = Environment.GetFolderPath(folder) + path[g.Length..];
+                            break;
+                        }
+                    if (!path.Contains(":\\")) continue;
+                    DateTime when;
+                    try { when = DateTime.FromFileTime(ft); } catch { continue; }
+                    if (!map.TryGetValue(path, out var prev) || when > prev) map[path] = when;
+                }
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    static string Rot13(string s) => new(s.Select(c => c switch
+    {
+        >= 'a' and <= 'z' => (char)('a' + (c - 'a' + 13) % 26),
+        >= 'A' and <= 'Z' => (char)('A' + (c - 'A' + 13) % 26),
+        _ => c
+    }).ToArray());
+
+    /// <summary>Exe name → last run, from Windows' Prefetch folder (readable only with administrator rights).</summary>
+    static Dictionary<string, DateTime> Prefetch()
+    {
+        var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var f in new DirectoryInfo(Path.Combine(FsUtil.WinDir, "Prefetch")).EnumerateFiles("*.pf"))
+            {
+                int dash = f.Name.LastIndexOf('-');
+                if (dash <= 0) continue;
+                var exe = f.Name[..dash];
+                if (!map.TryGetValue(exe, out var t) || f.LastWriteTime > t) map[exe] = f.LastWriteTime;
+            }
+        }
+        catch { /* not elevated */ }
+        return map;
+    }
+
+    /// <summary>Executable path (without drive) → last run, from the Background Activity Moderator (administrator only, ~a week).</summary>
+    static Dictionary<string, DateTime> Bam()
+    {
+        var map = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value;
+            foreach (var root in new[] { "bam", "bam\\State" })
+            {
+                using var k = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{root}\UserSettings\{sid}");
+                if (k == null) continue;
+                foreach (var name in k.GetValueNames())
+                {
+                    if (!name.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase) || k.GetValue(name) is not byte[] d || d.Length < 8) continue;
+                    int cut = name.IndexOf('\\', @"\Device\".Length);
+                    if (cut < 0) continue;
+                    map[name[cut..]] = DateTime.FromFileTime(BitConverter.ToInt64(d, 0));
+                }
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    static void ApplyLaunchRecord(List<AppEntry> apps)
+    {
+        ApplyStrongSources(apps);
+        ApplyDataFolderActivity(apps);
+        var record = LaunchRecord();
+        if (record.Count == 0) return;
+
+        // Most launches are recorded as Start menu or taskbar shortcuts: follow them to the program.
+        var launches = new List<(string exe, string key, DateTime when)>();
+        dynamic shell = null;
+        try { shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")); } catch { }
+        foreach (var (path, when) in record)
+        {
+            var exe = path;
+            if (path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+                exe = shell != null ? ShortcutTarget(shell, path) ?? "" : "";
+            // Shortcut names ("Discord.lnk") name the program even when the target cannot be read.
+            var key = UserFileScanner.ProgramKey(Path.GetFileName(path));
+            launches.Add((exe, key, when));
+        }
+
+        foreach (var a in apps.Where(a => a.Source == "Windows"))
+        {
+            var dirs = new[] { a.Location, a.ExeDir }.Where(d => !string.IsNullOrWhiteSpace(d) && d.TrimEnd('\\').Length > 3)
+                .Select(d => d.TrimEnd('\\')).Where(d => !FsUtil.IsProtected(d)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var appKey = UserFileScanner.ProgramKey(a.Name);
+            DateTime? last = null;
+            foreach (var (exe, key, when) in launches)
+            {
+                bool byFolder = exe.Length > 0 && dirs.Any(d => FsUtil.IsUnder(exe, d));
+                bool byName = appKey.Length >= 4 && key.Length >= 4 && UserFileScanner.SameProgram(key, appKey);
+                if ((byFolder || byName) && (last == null || when > last)) last = when;
+            }
+            if (last != null && (a.LastUsedDate == null || a.LastUsedEstimated || last > a.LastUsedDate))
+            {
+                a.LastUsedDate = last;
+                a.LastUsedEstimated = false;
+            }
+        }
+    }
+
+    static List<string> AppDirs(AppEntry a) =>
+        new[] { a.Location, a.ExeDir }.Where(d => !string.IsNullOrWhiteSpace(d) && d.TrimEnd('\\').Length > 3)
+            .Select(d => d.TrimEnd('\\')).Where(d => Directory.Exists(d) && !FsUtil.IsProtected(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>Prefetch and BAM: exact last-run times, available when Disk Doktor runs as administrator.</summary>
+    static void ApplyStrongSources(List<AppEntry> apps)
+    {
+        var prefetch = Prefetch();
+        var bam = Bam();
+        if (prefetch.Count == 0 && bam.Count == 0) return;
+        foreach (var a in apps.Where(a => a.Source == "Windows"))
+        {
+            DateTime? last = null;
+            foreach (var dir in AppDirs(a))
+            {
+                IEnumerable<string> exes;
+                try { exes = Directory.EnumerateFiles(dir, "*.exe", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, IgnoreInaccessible = true }).Take(200).ToList(); }
+                catch { continue; }
+                foreach (var exe in exes)
+                {
+                    var name = Path.GetFileName(exe);
+                    if (name.Contains("unins", StringComparison.OrdinalIgnoreCase) || name.Contains("update", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (prefetch.TryGetValue(name, out var t) && (last == null || t > last)) last = t;
+                    var noDrive = exe.Length > 2 && exe[1] == ':' ? exe[2..] : exe;
+                    if (bam.TryGetValue(noDrive, out var b) && (last == null || b > last)) last = b;
+                }
+            }
+            if (last != null) a.LastUsedDate = last;
+        }
+    }
+
+    /// <summary>
+    /// Fallback that works on any machine: programs write settings, logs and caches to their AppData
+    /// folder while running, so the newest change there approximates the last use.
+    /// </summary>
+    static void ApplyDataFolderActivity(List<AppEntry> apps)
+    {
+        var roots = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), FsUtil.LocalAppData,
+            Path.Combine(FsUtil.UserProfile, "AppData", "LocalLow"),
+        };
+        var folders = new List<(string key, DirectoryInfo dir)>();
+        foreach (var root in roots.Where(Directory.Exists))
+            try
+            {
+                foreach (var d in new DirectoryInfo(root).EnumerateDirectories("*", FsUtil.Flat))
+                {
+                    folders.Add((UserFileScanner.ProgramKey(d.Name), d));
+                    // Vendor\Product layouts ("JetBrains\PyCharm…", "Adobe\Photoshop…")
+                    try { foreach (var s in d.EnumerateDirectories("*", FsUtil.Flat)) folders.Add((UserFileScanner.ProgramKey(d.Name + " " + s.Name), s)); }
+                    catch { }
+                }
+            }
+            catch { }
+
+        foreach (var a in apps.Where(a => a.Source == "Windows" && a.LastUsedDate == null))
+        {
+            var key = UserFileScanner.ProgramKey(a.Name);
+            if (key.Length < 4) continue;
+            DateTime? last = null;
+            foreach (var (fk, dir) in folders)
+            {
+                if (fk.Length < 4 || !UserFileScanner.SameProgram(fk, key)) continue;
+                DateTime newest = dir.LastWriteTime;
+                try
+                {
+                    foreach (var e in dir.EnumerateFileSystemInfos("*", FsUtil.Flat))
+                        if (e.LastWriteTime > newest) newest = e.LastWriteTime;
+                }
+                catch { }
+                if (last == null || newest > last) last = newest;
+            }
+            if (last != null && last <= DateTime.Now)
+            {
+                a.LastUsedDate = last;
+                a.LastUsedEstimated = true;
+            }
+        }
+    }
+
+    static string ExeDirFromIcon(string icon)
+    {
+        if (string.IsNullOrWhiteSpace(icon)) return "";
+        var p = icon.Trim().Trim('"');
+        int comma = p.LastIndexOf(',');
+        if (comma > 2) p = p[..comma];
+        p = p.Trim().Trim('"');
+        if (!p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return "";
+        var dir = Path.GetDirectoryName(p);
+        // The uninstaller's or Windows' own folder says nothing about the program.
+        return dir == null || dir.StartsWith(FsUtil.WinDir, StringComparison.OrdinalIgnoreCase) ||
+               dir.Contains("Installer", StringComparison.OrdinalIgnoreCase) ? "" : dir;
     }
 
     static List<AppEntry> Registry_()
@@ -75,6 +329,7 @@ public static class AppScanner
                         Size = Int(k.GetValue("EstimatedSize")) * 1024L,
                         InstallDate = Date(k.GetValue("InstallDate") as string),
                         Location = (k.GetValue("InstallLocation") as string ?? "").Trim('"', ' '),
+                        ExeDir = ExeDirFromIcon(k.GetValue("DisplayIcon") as string),
                         Uninstall = uninstall,
                     });
                 }
@@ -125,7 +380,7 @@ public static class AppScanner
                     Publisher = "Steam",
                     Source = "Steam",
                     Size = size,
-                    LastUsed = played > 0 ? Fmt.Date(DateTimeOffset.FromUnixTimeSeconds(played).LocalDateTime) : "",
+                    LastUsedDate = played > 0 ? DateTimeOffset.FromUnixTimeSeconds(played).LocalDateTime : null,
                     Location = Path.Combine(apps, "common", V("installdir")),
                     Uninstall = "steam://uninstall/" + appId,
                 };

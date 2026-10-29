@@ -42,6 +42,29 @@ Silinecek her öğeyi sen işaretlersin ve uygulama ne yapacağını söyleyip o
 - Özetteki kartlar, öneriler ve "En büyük klasörler" satırları tıklanabilir; ilgili sekmeye ya da klasör ağacında doğrudan o klasöre götürür.
 - Bir kopya dosyanın asıl nüshası sonradan silinmişse, o "kopya" artık tek nüsha olduğu için listeden çıkar ve silinmez.
 
+**Akıllı özellikler**
+
+- **★ Akıllı seçim:** Silinmesi gerçekten mantıklı olanları seçer ve her satırda nedenini yazar ("Program kendisi yeniden oluşturur", "Proje 143 gündür değişmedi", "Program zaten kurulu: Ollama", "Birebir aynısı başka yerde duruyor"). Kişisel dosyalara dokunmaz.
+- **Neler büyüdü?** Her tarama kaydedilir ve öncekiyle karşılaştırılır. Son taramadan beri en çok büyüyen klasörler ve önbellekler listelenir.
+- **Dolma tahmini:** Boş alanın değişiminden "bu hızla ≈ 42 gün içinde dolacak" gibi bir tahmin yapılır. Temizliklerle açılan yer hesaba katılmaz.
+- **Kullanılmayan uygulamalar:** Steam'in son oynanma tarihi, Windows'un açılış kaydı, yönetici modunda Prefetch/BAM ve uygulamanın kendi veri klasöründeki son değişiklik birleştirilir. 90 günden uzun süredir açılmayanlar işaretlenir.
+- **İndirilenler analizi:** Kurulum dosyası kurulu programlarla eşleştirilir. Aynı programın eski sürümleri ve zaten açılmış arşivler bulunur.
+- **Günlük otomatik kontrol (isteğe bağlı):** Windows Görev Zamanlayıcı her gün arka planda hızlı bir kontrol yapar. Disk %90'ı geçtiyse, 30 günden kısa sürede dolacaksa ya da bir şey 5 GB'tan fazla büyüdüyse bildirim gösterir. Hiçbir şey silmez.
+
+**Her bilgisayarda çalışır, sadece bilinenlerle sınırlı değil**
+
+- Bilinen araçların (npm, Gradle, NuGet, tarayıcılar, Steam…) kuralları sadece o araç kuruluysa devreye girer.
+- Kuralda olmayan programlar için AppData ve kullanıcı klasöründeki `Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `Temp`, `Logs`, `Crashpad` gibi klasörler adlarından tanınır ve sahibi olan programın adıyla gösterilir. Electron/Chromium uygulamaları, oyun başlatıcılar ve Microsoft Store uygulamaları buna dahildir.
+- Proje çıktıları 20'den fazla ekosistemde tanınır: Node, .NET, Gradle/Android, Maven, Cargo, Python, Flutter, Unity, Unreal, Godot, Elixir, Swift, Haskell, Zig, Terraform, CMake, Ruby, PHP… Bir klasör ancak yanında o ekosistemin proje dosyası varsa listelenir.
+- Kendi kuralını eklemek için `%LOCALAPPDATA%\DiskDoktor\kurallar.json` dosyası oluşturman yeterli:
+
+```json
+[
+  { "Title": "Oyun X önbelleği", "Paths": ["%LOCALAPPDATA%\\OyunX\\cache"], "Safety": "Safe" },
+  { "Title": "Eski yedekler", "Paths": ["D:\\Yedek\\*.bak"], "Action": "RecycleBin" }
+]
+```
+
 **Güvenlik kuralları**
 
 - Önbellekler ve derleme çıktıları kalıcı silinir; bunları programlar kendileri yeniden oluşturur. Kullanımdaki dosyalar atlanır.
@@ -76,6 +99,12 @@ DiskDoktor.exe --rapor C:\ D:\raporlar\disk.html
 - **Tüm uygulama önbelleklerini temizle** (Android 11+, sistemin kendi onayıyla)
 - **HTML rapor:** `İndirilenler/Disk Doktor/`
 - **Son tarama kaydedilir:** uygulama kapanıp açılınca sonuçlar hemen gelir; o arada silinen dosyalar listeden otomatik çıkar
+- **Her uygulamanın medyası:** sadece WhatsApp/Telegram değil, `Android/media` altındaki tüm uygulamaların klasörleri, uygulama adıyla
+- **Her yerdeki önbellekler:** paylaşılan depolamadaki `cache`, `temp`, `logs` klasörleri sahibinin adıyla
+- **Kurulu APK tespiti:** APK'nın paket bilgisi okunur; uygulama zaten kuruluysa (aynı ya da daha yeni sürüm) gereksiz olarak önerilir
+- **Kullanılmayan uygulamalar:** 90 günden uzun süredir açılmayan, en az 50 MB yer kaplayan uygulamalar
+- **Neler büyüdü? ve dolma tahmini:** taramalar arası değişim ve "bu hızla ≈ N gün içinde dolar"
+- **★ Önerilenleri seç:** her grupta, nedeni yazan akıllı seçim
 
 Uygulama **internet izni istemez**. Gereken izinler: *Tüm dosyalara erişim* (tarama ve silme) ve *Kullanım erişimi*
 (uygulama boyutları ve son kullanım için).

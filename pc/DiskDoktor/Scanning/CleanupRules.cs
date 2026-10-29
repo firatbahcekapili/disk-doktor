@@ -161,7 +161,8 @@ public static class CleanupRules
     public static List<CleanItem> Build(string steam, CancellationToken ct, Action<string> status)
     {
         var items = new List<CleanItem>();
-        foreach (var rule in Rules(steam).Concat(InfoRules()))
+        var covered = new List<string>();
+        foreach (var rule in Rules(steam).Concat(InfoRules()).Concat(UserRules.Load()))
         {
             ct.ThrowIfCancellationRequested();
             status(rule.Title);
@@ -169,9 +170,11 @@ public static class CleanupRules
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Where(p => !FsUtil.IsProtected(p))
                 .ToList();
+            covered.AddRange(paths);
             if (paths.Count == 0) continue;
             long size = paths.Sum(p => FsUtil.Size(p, rule.MinAgeDays, ct));
             if (size < 1L << 20) continue;
+            bool regenerable = rule.Safety == Safety.Safe && rule.Action is CleanAction.DeleteContents or CleanAction.DeletePath;
             items.Add(new CleanItem
             {
                 Category = rule.Category,
@@ -183,8 +186,16 @@ public static class CleanupRules
                 MinAgeDays = rule.MinAgeDays,
                 Paths = paths,
                 Size = size,
+                Recommended = regenerable,
+                Reason = regenerable ? "Program kendisi yeniden oluşturur"
+                    : rule.Safety == Safety.Caution && rule.Action != CleanAction.None ? "Silinirse yeniden indirilir; gerekiyorsa seçin" : "",
             });
         }
+
+        // Caches of programs no rule knows about, found by folder name.
+        status("Diğer uygulamaların önbellekleri aranıyor");
+        covered.Add(Environment.ExpandEnvironmentVariables("%TEMP%"));
+        items.AddRange(CacheDiscovery.Find(covered, ct, status));
 
         long bin = Native.RecycleBinSize();
         if (bin > 0)

@@ -2,6 +2,9 @@ package com.gathin.diskdoktor;
 
 import android.app.usage.StorageStatsManager;
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.os.storage.StorageManager;
@@ -43,6 +46,13 @@ final class Scanner {
     private static final Set<String> DOCS = set("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "epub", "odt", "csv");
     private static final Set<String> ARCHIVES = set("zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "iso", "img");
     private static final Set<String> JUNK_EXT = set("tmp", "temp", "log", "dmp");
+    private static final Map<String, String> JUNK_DIRS = new HashMap<>();
+    static {
+        JUNK_DIRS.put(".thumbnails", "Küçük resim önbelleği");
+        for (String n : new String[]{"cache", ".cache", "caches"}) JUNK_DIRS.put(n, "Önbellek");
+        for (String n : new String[]{"temp", ".temp", "tmp", ".tmp"}) JUNK_DIRS.put(n, "Geçici dosyalar");
+        for (String n : new String[]{"logs", ".logs", "log"}) JUNK_DIRS.put(n, "Kayıt dosyaları");
+    }
 
     /** Folders directly under the storage root that must never be removed themselves. */
     private static final Set<String> STANDARD_DIRS = set("android", "dcim", "download", "downloads", "pictures", "movies",
@@ -108,9 +118,9 @@ final class Scanner {
         g = add(APKS, "APK kurulum dosyaları", "Uygulama yükleme dosyaları. Uygulama kuruluysa APK'ya ihtiyaç yoktur.", true);
         g.items.addAll(sorted(apks));
 
-        progress.update("Mesajlaşma uygulamaları inceleniyor…");
-        g = add(MESSAGING, "WhatsApp / Telegram medyası", "Sohbetlerde gelen fotoğraf, video, ses ve belgeler. Klasörün içi boşaltılır; sohbet geçmişi silinmez.", true);
-        g.items.addAll(messaging());
+        progress.update("Uygulama medyası inceleniyor…");
+        g = add(MESSAGING, "Uygulama medyası (WhatsApp, Telegram…)", "Uygulamaların indirdiği ya da sohbetlerde gelen fotoğraf, video, ses ve belgeler. Klasörün içi boşaltılır; sohbet geçmişi silinmez.", true);
+        g.items.addAll(appMedia());
 
         g = add(EMPTY, "Boş klasörler", "İçinde hiç dosya olmayan klasörler.", true);
         g.items.addAll(empty);
@@ -152,12 +162,16 @@ final class Scanner {
             if (Files.isSymbolicLink(f.toPath())) continue;
             String name = f.getName();
             if (f.isDirectory()) {
-                if (name.equals(".thumbnails")) {
+                // Cache / temp / log folders any app may leave in shared storage.
+                String kind = depth > 0 ? JUNK_DIRS.get(name.toLowerCase(Locale.ROOT)) : null;
+                if (kind != null && !isStandardDir(f)) {
                     long s = sizeOf(f);
                     total += s;
                     if (s > 0) {
                         hasFile = true;
-                        junk.add(item(f, "Küçük resim önbelleği", s, true, rel(f)));
+                        ScanResult.FileItem j = item(f, kind + " • " + owner(f), s, true, rel(f));
+                        recommend(j, "Program gerektiğinde yeniden oluşturur");
+                        junk.add(j);
                     }
                     continue;
                 }
@@ -177,11 +191,17 @@ final class Scanner {
             result.categories.put(category, result.categories.get(category) + len);
 
             if (name.startsWith(".trashed-")) {
-                junk.add(item(f, "Çöpteki medya: " + name.replaceFirst("^\\.trashed-\\d+-", ""), len, false, rel(f.getParentFile())));
+                ScanResult.FileItem j = item(f, "Çöpteki medya: " + name.replaceFirst("^\\.trashed-\\d+-", ""), len, false, rel(f.getParentFile()));
+                recommend(j, "Silinmiş, çöp kutusunda bekliyor");
+                junk.add(j);
             } else if (JUNK_EXT.contains(ext)) {
-                junk.add(item(f, name, len, false, rel(f.getParentFile())));
+                ScanResult.FileItem j = item(f, name, len, false, rel(f.getParentFile()));
+                recommend(j, "Geçici dosya veya kayıt dosyası");
+                junk.add(j);
             } else if (ext.equals("apk") || ext.equals("xapk") || ext.equals("apks")) {
-                apks.add(item(f, name, len, false, Fmt.ago(f.lastModified()) + " • " + rel(f.getParentFile())));
+                ScanResult.FileItem a = item(f, name, len, false, Fmt.ago(f.lastModified()) + " • " + rel(f.getParentFile()));
+                checkApk(f, a);
+                apks.add(a);
             }
             if (len >= BIG_FILE)
                 bigFiles.add(item(f, name, len, false, Fmt.date(f.lastModified()) + " • " + rel(f.getParentFile())));
@@ -207,35 +227,89 @@ final class Scanner {
             long s = f.isDirectory() ? sizeOf(f) : f.length();
             if (s < 256 * 1024) continue;
             String kind = f.isDirectory() ? "Klasör" : kind(ext(f.getName()));
-            list.add(item(f, f.getName(), s, false, kind + " • " + Fmt.ago(f.lastModified())));
+            ScanResult.FileItem d = item(f, f.getName(), s, false, kind + " • " + Fmt.ago(f.lastModified()));
+            String e = ext(f.getName());
+            if (e.equals("apk")) checkApk(f, d);
+            else if (ARCHIVES.contains(e) && new File(dir, f.getName().replaceFirst("\\.[^.]+$", "")).isDirectory())
+                recommend(d, "Arşiv zaten açılmış (yanında aynı adlı klasör var)");
+            list.add(d);
         }
         return sorted(list);
     }
 
-    private List<ScanResult.FileItem> messaging() {
+    /** Media every app keeps in Android/media/<package> (WhatsApp, Telegram, Instagram, …), plus the old top-level folders. */
+    private List<ScanResult.FileItem> appMedia() {
         List<ScanResult.FileItem> list = new ArrayList<>();
-        String[][] bases = {
-                {"WhatsApp", "Android/media/com.whatsapp/WhatsApp/Media"},
-                {"WhatsApp", "WhatsApp/Media"},
-                {"WhatsApp Business", "Android/media/com.whatsapp.w4b/WhatsApp Business/Media"},
-                {"Telegram", "Android/media/org.telegram.messenger/Telegram"},
-                {"Telegram", "Telegram"},
-        };
-        for (String[] b : bases) {
-            File base = new File(root, b[1]);
-            File[] subs = base.listFiles();
-            if (subs == null) continue;
-            for (File s : subs) {
-                if (!s.isDirectory()) continue;
-                // "Sent" and "Private" inside each media folder are reported with their parent.
-                long size = sizeOf(s);
-                if (size < 1L << 20) continue;
-                String label = s.getName().equals(".Statuses") ? "Durum (Status) videoları" : s.getName();
-                ScanResult.FileItem i = item(s, b[0] + " • " + label, size, true, rel(s));
-                list.add(i);
-            }
+        File[] packages = new File(root, "Android/media").listFiles();
+        if (packages != null)
+            for (File pkg : packages)
+                if (pkg.isDirectory()) collectMedia(pkg, appLabel(pkg.getName()), 0, list);
+        for (String legacy : new String[]{"WhatsApp/Media", "Telegram"}) {
+            File f = new File(root, legacy);
+            if (f.isDirectory()) collectMedia(f, legacy.split("/")[0], 0, list);
         }
         return sorted(list);
+    }
+
+    /** Reports the first folder on each branch that holds files itself; deeper folders (Sent, Private) count with it. */
+    private void collectMedia(File dir, String app, int depth, List<ScanResult.FileItem> out) {
+        File[] kids = dir.listFiles();
+        if (kids == null || depth > 5) return;
+        boolean hasFiles = false;
+        for (File k : kids) if (k.isFile() && !k.getName().startsWith(".nomedia")) { hasFiles = true; break; }
+        if (hasFiles && depth > 0) {
+            long size = sizeOf(dir);
+            if (size >= 1L << 20) {
+                String label = dir.getName().equals(".Statuses") ? "Durum (Status) videoları" : dir.getName();
+                out.add(item(dir, app + " • " + label, size, true, rel(dir)));
+            }
+            return;
+        }
+        for (File k : kids) if (k.isDirectory()) collectMedia(k, app, depth + 1, out);
+    }
+
+    private String appLabel(String packageName) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            return String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)));
+        } catch (Exception e) {
+            return packageName;
+        }
+    }
+
+    /** Package folder name under Android/media or data, else the top folder: names whose cache it is. */
+    private String owner(File f) {
+        String r = rel(f);
+        String[] parts = r.split("/");
+        if (parts.length >= 3 && parts[0].equals("Android")) return appLabel(parts[2]);
+        return parts.length > 1 ? parts[0] : r;
+    }
+
+    private static void recommend(ScanResult.FileItem i, String reason) {
+        i.recommended = true;
+        i.reason = reason;
+    }
+
+    /** Compares an APK with what is installed: a copy of an installed (or older) version is not needed. */
+    private void checkApk(File f, ScanResult.FileItem item) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            PackageInfo apk = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0);
+            if (apk == null) return;
+            PackageInfo installed;
+            try {
+                installed = pm.getPackageInfo(apk.packageName, 0);
+            } catch (PackageManager.NameNotFoundException e) {
+                item.reason = "Kurulu değil";
+                return;
+            }
+            long apkVer = Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() : apk.versionCode;
+            long instVer = Build.VERSION.SDK_INT >= 28 ? installed.getLongVersionCode() : installed.versionCode;
+            String label = String.valueOf(pm.getApplicationLabel(installed.applicationInfo));
+            if (instVer >= apkVer) recommend(item, label + " zaten kurulu" + (instVer > apkVer ? " (daha yeni sürüm)" : ""));
+            else item.reason = label + " kurulu, bu APK daha yeni bir sürüm";
+        } catch (Exception ignored) {
+        }
     }
 
     private List<ScanResult.FileItem> findDuplicates() {
@@ -268,6 +342,7 @@ final class Scanner {
                         File d = dups.get(i);
                         ScanResult.FileItem dup = item(d, d.getName(), d.length(), false, "Aynısı: " + rel(keep) + "\nBu kopya: " + rel(d.getParentFile()));
                         dup.keepPath = keep.getAbsolutePath();
+                        recommend(dup, "Birebir aynısı başka yerde duruyor");
                         out.add(dup);
                     }
                 }

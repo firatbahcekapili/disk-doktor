@@ -36,6 +36,10 @@ public class CleanItem : INotifyPropertyChanged
     public bool SizeUnknown { get; set; }
     /// <summary>For a duplicate: the identical copy that stays. Without it the duplicate is no longer removable.</summary>
     public string KeepPath { get; set; }
+    /// <summary>Picked by "Akıllı seçim"; <see cref="Reason"/> says why (or why not).</summary>
+    public bool Recommended { get; set; }
+    public string Reason { get; set; } = "";
+    [JsonIgnore] public string ReasonText => Recommended ? "★ " + Reason : Reason;
 
     long _size;
     public long Size { get => _size; set { _size = value; On(); On(nameof(SizeText)); } }
@@ -84,8 +88,24 @@ public class AppEntry
     public long Size { get; set; }
     [JsonIgnore] public string SizeText => Size > 0 ? Fmt.Size(Size) : "—";
     public string InstallDate { get; set; } = "";
-    public string LastUsed { get; set; } = "";
+    /// <summary>From Windows' own launch record (UserAssist) or Steam; null when unknown.</summary>
+    public DateTime? LastUsedDate { get; set; }
+    /// <summary>True when the date comes from the app's own data folder rather than a launch record.</summary>
+    public bool LastUsedEstimated { get; set; }
+    [JsonIgnore] public string LastUsed => LastUsedDate is DateTime d ? Fmt.Date(d) + (LastUsedEstimated ? " ~" : "") : "";
+    public const int UnusedDays = 90;
+    [JsonIgnore] public int? IdleDays => LastUsedDate is DateTime d ? (int)(DateTime.Now - d).TotalDays : null;
+    [JsonIgnore] public bool IsUnused => IdleDays >= UnusedDays && Size >= 200L << 20;
+    [JsonIgnore] public string UsageText => IdleDays switch
+    {
+        null => "",
+        >= UnusedDays => $"{IdleDays} gündür kullanılmıyor" + (LastUsedEstimated ? " (tahmini)" : ""),
+        0 => "Bugün kullanıldı",
+        var d => $"{d} gün önce kullanıldı" + (LastUsedEstimated ? " (tahmini)" : ""),
+    };
     public string Location { get; set; } = "";
+    /// <summary>Folder of the program's executable (from DisplayIcon), used to match launch records.</summary>
+    public string ExeDir { get; set; } = "";
     public string Uninstall { get; set; } = "";
     [JsonIgnore] public bool CanUninstall => !string.IsNullOrWhiteSpace(Uninstall);
     [JsonIgnore] public bool HasLocation => !string.IsNullOrWhiteSpace(Location) && Directory.Exists(Location);
@@ -159,6 +179,8 @@ public class ScanResult
     public List<Tip> Tips { get; set; } = new();
     public long? PreviousFree { get; set; }
     public DateTime? PreviousTime { get; set; }
+    public List<Scanning.GrowthEntry> Growth { get; set; } = new();
+    public Scanning.Forecast Forecast { get; set; }
 
     [JsonIgnore] public DateTime LastUpdate => RefreshTime is DateTime r && r > Time ? r : Time;
 }

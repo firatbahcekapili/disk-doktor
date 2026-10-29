@@ -69,6 +69,12 @@
                     android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" />
             </LinearLayout>
 
+            <LinearLayout android:id="@+id/growthCard" style="@style/Card" android:visibility="gone">
+                <TextView style="@style/CardTitle" android:text="Neler büyüdü?" />
+                <TextView android:id="@+id/growthText" style="@style/Muted" android:layout_marginTop="6dp"
+                    android:lineSpacingExtra="4dp" android:textColor="@color/ink" />
+            </LinearLayout>
+
             <LinearLayout style="@style/Card" android:paddingStart="0dp" android:paddingEnd="0dp" android:paddingTop="8dp" android:paddingBottom="8dp">
                 <TextView style="@style/CardTitle" android:layout_marginStart="16dp" android:layout_marginTop="4dp" android:layout_marginBottom="4dp" android:text="Temizlenebilecekler" />
                 <LinearLayout android:id="@+id/groups" android:layout_width="match_parent"

@@ -35,23 +35,36 @@ public class AppsActivity extends Activity {
     private static final class AppRow {
         String pkg, label;
         Drawable icon;
-        long app, data, cache, lastUsed;
+        long app, data, cache, lastUsed, installed;
         long total() { return app + data + cache; }
+
+        /** Not opened for UNUSED_DAYS (or ever in the last year) and installed longer than that. */
+        boolean unused(long now) {
+            long limit = now - UNUSED_DAYS * 86_400_000L;
+            return installed < limit && (lastUsed <= 0 || lastUsed < limit) && total() >= (50L << 20);
+        }
     }
+
+    static final String EXTRA_UNUSED = "unused";
+    static final int UNUSED_DAYS = 90;
 
     private final List<AppRow> rows = new ArrayList<>();
     private Adapter adapter;
     private TextView summary;
     private boolean loading;
+    private boolean onlyUnused;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         setContentView(R.layout.activity_list);
+        onlyUnused = getIntent().getBooleanExtra(EXTRA_UNUSED, false);
         findViewById(R.id.back).setOnClickListener(v -> finish());
-        ((TextView) findViewById(R.id.title)).setText("Uygulamalar");
-        ((TextView) findViewById(R.id.description)).setText(
-                "Dokunun: uygulama bilgisi açılır, orada 'Depolama' bölümünden önbelleği veya verileri temizleyebilirsiniz. "
+        ((TextView) findViewById(R.id.title)).setText(onlyUnused ? "Kullanılmayan uygulamalar" : "Uygulamalar");
+        ((TextView) findViewById(R.id.description)).setText(onlyUnused
+                ? UNUSED_DAYS + " günden uzun süredir açılmayan, en az 50 MB yer kaplayan uygulamalar. 'Kaldır' ile silebilir, "
+                        + "dokunarak uygulama bilgisinden önbelleğini temizleyebilirsiniz."
+                : "Dokunun: uygulama bilgisi açılır, orada 'Depolama' bölümünden önbelleği veya verileri temizleyebilirsiniz. "
                         + "Uzun süredir kullanmadıklarınızı 'Kaldır' ile silebilirsiniz.");
         findViewById(R.id.bottomBar).setVisibility(View.GONE);
         summary = findViewById(R.id.summary);
@@ -126,6 +139,8 @@ public class AppsActivity extends Activity {
                 } catch (Exception ignored) { }
                 UsageStats u = usage.get(ai.packageName);
                 r.lastUsed = u == null ? 0 : u.getLastTimeUsed();
+                try { r.installed = pm.getPackageInfo(ai.packageName, 0).firstInstallTime; } catch (Exception ignored) { }
+                if (onlyUnused && !r.unused(now)) continue;
                 loaded.add(r);
             }
             loaded.sort((a, b) -> Long.compare(b.total(), a.total()));
@@ -138,6 +153,9 @@ public class AppsActivity extends Activity {
                 rows.addAll(loaded);
                 adapter.notifyDataSetChanged();
                 summary.setText(rows.size() + " uygulama • " + Fmt.size(t) + " • önbellek " + Fmt.size(c));
+                TextView empty = findViewById(R.id.empty);
+                empty.setText("Uzun süredir kullanılmayan uygulama yok.");
+                empty.setVisibility(rows.isEmpty() && onlyUnused ? View.VISIBLE : View.GONE);
             });
         }, "apps").start();
     }
@@ -154,8 +172,10 @@ public class AppsActivity extends Activity {
             ((ImageView) v.findViewById(R.id.icon)).setImageDrawable(r.icon);
             ((TextView) v.findViewById(R.id.title)).setText(r.label + "  •  " + Fmt.size(r.total()));
             String used = r.lastUsed <= 0 ? "Son 1 yılda kullanılmadı" : "Son kullanım: " + Fmt.ago(r.lastUsed);
-            ((TextView) v.findViewById(R.id.subtitle)).setText(
-                    "Uygulama " + Fmt.size(r.app) + " • Veri " + Fmt.size(Math.max(0, r.data)) + " • Önbellek " + Fmt.size(r.cache) + "\n" + used);
+            TextView sub = v.findViewById(R.id.subtitle);
+            sub.setText("Uygulama " + Fmt.size(r.app) + " • Veri " + Fmt.size(Math.max(0, r.data)) + " • Önbellek " + Fmt.size(r.cache) + "\n"
+                    + (r.unused(System.currentTimeMillis()) ? "★ " : "") + used);
+            sub.setTextColor(getColor(r.unused(System.currentTimeMillis()) ? R.color.caution : R.color.muted));
             v.findViewById(R.id.uninstall).setOnClickListener(x ->
                     startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + r.pkg))));
             return v;

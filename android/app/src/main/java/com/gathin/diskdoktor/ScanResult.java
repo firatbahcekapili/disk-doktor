@@ -21,6 +21,9 @@ final class ScanResult {
         String subtitle = "";
         /** For a duplicate: the identical copy that stays. */
         String keepPath;
+        /** Picked by "Önerilenleri seç"; reason says why. */
+        boolean recommended;
+        String reason = "";
         boolean selected;
 
         FileItem(String path, String title, long size, long modified, boolean isDir, boolean contentsOnly) {
@@ -52,6 +55,12 @@ final class ScanResult {
             for (FileItem i : items) t += i.size;
             return t;
         }
+
+        int recommendedCount() {
+            int n = 0;
+            for (FileItem i : items) if (i.recommended) n++;
+            return n;
+        }
     }
 
     long time;
@@ -60,6 +69,9 @@ final class ScanResult {
     boolean restored;
     /** Items dropped at load because their files were gone. */
     int prunedOnLoad;
+    /** "WhatsApp • WhatsApp Video  +600 MB  (12.10.2026'den beri)" lines. */
+    List<String> growth = new ArrayList<>();
+    String forecast = "";
     long totalBytes;
     long freeBytes;
     long scannedFiles;

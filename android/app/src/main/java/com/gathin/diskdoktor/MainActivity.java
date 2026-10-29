@@ -61,6 +61,13 @@ public class MainActivity extends Activity {
         ((TextView) row.findViewById(R.id.size)).setText("");
         row.setOnClickListener(v -> startActivity(new Intent(this, AppsActivity.class)));
         appsRow.addView(row);
+
+        View unused = LayoutInflater.from(this).inflate(R.layout.row_group, appsRow, false);
+        ((TextView) unused.findViewById(R.id.title)).setText("Kullanılmayan uygulamalar");
+        ((TextView) unused.findViewById(R.id.subtitle)).setText(AppsActivity.UNUSED_DAYS + " günden uzun süredir açılmayan uygulamalar");
+        ((TextView) unused.findViewById(R.id.size)).setText("");
+        unused.setOnClickListener(v -> startActivity(new Intent(this, AppsActivity.class).putExtra(AppsActivity.EXTRA_UNUSED, true)));
+        appsRow.addView(unused);
     }
 
     @Override
@@ -136,8 +143,11 @@ public class MainActivity extends Activity {
         long used = total - free;
         ProgressBar bar = findViewById(R.id.storageBar);
         bar.setProgress(total == 0 ? 0 : (int) (used * 1000 / total));
+        // Every visit adds a free-space point (at most every 6 h), so the forecast learns between scans.
+        History.recordFree(getApplicationContext(), free);
         ((TextView) findViewById(R.id.storageDetail)).setText(
-                Fmt.size(free) + " boş  •  " + Fmt.size(used) + " / " + Fmt.size(total) + " dolu");
+                Fmt.size(free) + " boş  •  " + Fmt.size(used) + " / " + Fmt.size(total) + " dolu\n"
+                        + History.forecastNow(getApplicationContext(), free));
     }
 
     // ---- scan ----
@@ -157,7 +167,10 @@ public class MainActivity extends Activity {
             String error = null;
             try {
                 r = s.run();
-                if (r != null) Store.save(getApplicationContext(), r);
+                if (r != null) {
+                    History.recordScan(getApplicationContext(), r);
+                    Store.save(getApplicationContext(), r);
+                }
             } catch (Throwable t) {
                 error = t.getMessage();
             }
@@ -195,12 +208,17 @@ public class MainActivity extends Activity {
             cats.addView(row);
         }
 
+        findViewById(R.id.growthCard).setVisibility(r.growth.isEmpty() ? View.GONE : View.VISIBLE);
+        ((TextView) findViewById(R.id.growthText)).setText(android.text.TextUtils.join("\n", r.growth));
+
         LinearLayout groups = findViewById(R.id.groups);
         groups.removeAllViews();
         for (ScanResult.Group g : r.groups) {
             View row = inf.inflate(R.layout.row_group, groups, false);
             ((TextView) row.findViewById(R.id.title)).setText(g.title);
-            ((TextView) row.findViewById(R.id.subtitle)).setText(g.items.isEmpty() ? "Bulunamadı" : g.items.size() + " öğe");
+            int rec = g.recommendedCount();
+            ((TextView) row.findViewById(R.id.subtitle)).setText(g.items.isEmpty() ? "Bulunamadı"
+                    : g.items.size() + " öğe" + (rec > 0 ? "  •  ★ " + rec + " önerilen" : ""));
             // Nested folders overlap, so their sum means nothing; show only the count there.
             long total = g.deletable ? g.total() : 0;
             ((TextView) row.findViewById(R.id.size)).setText(total == 0 ? "" : Fmt.size(total));
