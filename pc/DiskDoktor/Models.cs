@@ -149,6 +149,8 @@ public class DriveSummary
     [JsonIgnore] public string Title => string.IsNullOrEmpty(Label) ? Name : $"{Name}  {Label}";
     [JsonIgnore] public string Detail => $"{Fmt.Size(Free)} boş  •  {Fmt.Size(Used)} / {Fmt.Size(Total)} dolu";
     [JsonIgnore] public string BarColor => UsedPercent >= 90 ? "#DC2626" : UsedPercent >= 75 ? "#D97706" : "#2563EB";
+    /// <summary>The drive whose results are on screen; set before the list is shown.</summary>
+    [JsonIgnore] public bool IsCurrent { get; set; }
 }
 
 public class Tip

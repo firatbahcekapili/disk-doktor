@@ -42,23 +42,78 @@ public partial class MainWindow : Window
 
     // ---- last scan: restore, refresh, full scan ----
 
-    /// <summary>Shows the saved scan at once, then brings caches, apps and removed files up to date in the background.</summary>
+    /// <summary>Opens on the most recently scanned drive; until this finishes, drive changes are ignored.</summary>
+    bool _restoring = true;
+
     async Task RestoreAsync()
     {
         StatusText.Text = "Son tarama yükleniyor…";
         _monitorBusy = true;
         MonitorBox.IsChecked = await Task.Run(Scanning.Monitor.IsEnabled);
         _monitorBusy = false;
-        var saved = await Task.Run(ScanStore.Load);
+        var roots = await Task.Run(ScanStore.SavedRoots);
+        var root = roots.FirstOrDefault(DriveBox.Items.Contains) ?? DriveBox.SelectedItem as string;
+        DriveBox.SelectedItem = root;
+        _restoring = false;
+        await OpenDriveAsync(root, refresh: true);
+    }
+
+    async void DriveBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_restoring || _busy || DriveBox.SelectedItem is not string root || _result?.Root == root) return;
+        await OpenDriveAsync(root, refresh: false);
+    }
+
+    /// <summary>
+    /// Shows the saved scan of a drive at once, then brings caches, apps and removed files up to date in the background
+    /// (always at start-up, on a drive change only when the results are older than half an hour).
+    /// </summary>
+    async Task OpenDriveAsync(string root, bool refresh)
+    {
+        if (root == null) return;
+        StatusText.Text = $"{root} son taraması yükleniyor…";
+        var saved = await Task.Run(() => ScanStore.Load(root));
+        if (DriveBox.SelectedItem as string != root) return; // another drive was picked meanwhile
         if (saved == null)
         {
-            StatusText.Text = "Bilgisayarı taramak için 'Tam Tarama'ya tıklayın. Tarama hiçbir şeyi silmez.";
+            ShowUnscanned(root);
             return;
         }
-        if (DriveBox.Items.Contains(saved.Root)) DriveBox.SelectedItem = saved.Root;
         Bind(saved);
         ShowFreshness();
-        await RefreshAsync(automatic: true);
+        if (refresh || DateTime.Now - saved.LastUpdate > TimeSpan.FromMinutes(30))
+            await RefreshAsync(automatic: true);
+    }
+
+    /// <summary>Empties every page for a drive that has no saved scan yet.</summary>
+    void ShowUnscanned(string root)
+    {
+        if (_result != null)
+            foreach (var i in _result.Items) i.PropertyChanged -= Item_PropertyChanged;
+        _result = null;
+        _selectedNode = null;
+
+        var drives = ScanEngine.Drives();
+        foreach (var d in drives) d.IsCurrent = ScanEngine.OnDrive(d.Name + "\\", root);
+        DriveList.ItemsSource = drives;
+        SummaryPanel.Visibility = Visibility.Collapsed;
+        StaleBanner.Visibility = Visibility.Collapsed;
+        EmptyHint.Visibility = Visibility.Visible;
+        bool any = ScanStore.SavedRoots().Count > 0;
+        EmptyDrive.Text = $"{root} sürücüsü henüz taranmadı. 'Tam Tarama' ile bu sürücüyü tarayın.";
+        EmptyDrive.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+
+        var none = Enumerable.Empty<CleanItem>();
+        var notScanned = $"{root} sürücüsü henüz taranmadı. Üstteki 'Tam Tarama' ile tarayın.";
+        CleanGrid.Show(none, group: true, notScanned);
+        ProjectGrid.Show(none, group: false, notScanned);
+        FilesGrid.Show(none, group: true, notScanned);
+        BigGrid.Show(none, group: false, notScanned);
+        FolderTree.ItemsSource = null;
+        AppGrid.ItemsSource = null;
+        StatusText.Text = $"{root} sürücüsü için kayıtlı tarama yok. Taramak için 'Tam Tarama'ya tıklayın. Tarama hiçbir şeyi silmez.";
+        SetBusy(_busy);
+        UpdateSelection();
     }
 
     async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync(automatic: false);
@@ -182,16 +237,27 @@ public partial class MainWindow : Window
         foreach (var i in r.Items) i.PropertyChanged += Item_PropertyChanged;
 
         EmptyHint.Visibility = Visibility.Collapsed;
+        EmptyDrive.Visibility = Visibility.Collapsed;
         SummaryPanel.Visibility = Visibility.Visible;
         UpdateSummary();
 
         string[] cacheCats = r.Items.Select(i => i.Category)
             .Where(c => c is not (ProjectScanner.Category or UserFileScanner.Downloads or UserFileScanner.Duplicates or UserFileScanner.BigFiles))
             .Distinct().ToArray();
-        CleanGrid.Show(r.Items.Where(i => cacheCats.Contains(i.Category)), group: true);
-        ProjectGrid.Show(r.Items.Where(i => i.Category == ProjectScanner.Category), group: false);
-        FilesGrid.Show(r.Items.Where(i => i.Category is UserFileScanner.Downloads or UserFileScanner.Duplicates), group: true);
-        BigGrid.Show(r.Items.Where(i => i.Category == UserFileScanner.BigFiles), group: false);
+        string drive = r.Root.TrimEnd('\\');
+        string sys = FsUtil.SystemDrive.TrimEnd('\\');
+        bool onSystem = ScanEngine.IsSystemDrive(r.Root);
+        CleanGrid.Show(r.Items.Where(i => cacheCats.Contains(i.Category)), group: true, onSystem
+            ? "Temizlenecek önbellek ya da geçici dosya bulunamadı."
+            : $"{drive} sürücüsünde program önbelleği ya da geçici dosya yok. Programlar önbelleklerini Windows sürücüsünde ({sys}) tutar; " +
+              $"onları görmek için üstteki sürücü kutusundan {sys} seçin.\n\nBu sürücünün büyük dosyaları, kopyaları ve proje çıktıları kendi sekmelerinde.");
+        ProjectGrid.Show(r.Items.Where(i => i.Category == ProjectScanner.Category), group: false,
+            $"{drive} sürücüsünde silinebilecek proje çıktısı (node_modules, bin/obj, build…) bulunamadı.");
+        FilesGrid.Show(r.Items.Where(i => i.Category is UserFileScanner.Downloads or UserFileScanner.Duplicates), group: true, onSystem
+            ? "Gereksiz indirilen dosya ya da kopya bulunamadı."
+            : $"{drive} sürücüsünde kopya dosya ya da gereksiz indirilen dosya bulunamadı.");
+        BigGrid.Show(r.Items.Where(i => i.Category == UserFileScanner.BigFiles), group: false,
+            $"{drive} sürücüsünde büyük dosya bulunamadı.");
 
         r.Tree.IsExpanded = true;
         FolderTree.ItemsSource = new[] { r.Tree };
@@ -207,6 +273,8 @@ public partial class MainWindow : Window
     void UpdateSummary()
     {
         var r = _result;
+        foreach (var d in r.Drives) d.IsCurrent = ScanEngine.OnDrive(d.Name + "\\", r.Root);
+        DriveList.ItemsSource = null;
         DriveList.ItemsSource = r.Drives;
 
         // Same rule as "Akıllı seçim".
@@ -253,7 +321,16 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement { Tag: string tag } && Enum.TryParse<Destination>(tag, out var d)) Go(d);
     }
 
-    void Drive_Click(object sender, MouseButtonEventArgs e) => Go(Destination.Folders);
+    /// <summary>Another drive's card switches to that drive; the current one opens its folders.</summary>
+    void Drive_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is DriveSummary { IsCurrent: false } d && !_busy)
+        {
+            var root = d.Name + "\\";
+            if (DriveBox.Items.Contains(root)) { DriveBox.SelectedItem = root; return; }
+        }
+        if (_result != null) Go(Destination.Folders);
+    }
 
     void Tip_Click(object sender, MouseButtonEventArgs e)
     {

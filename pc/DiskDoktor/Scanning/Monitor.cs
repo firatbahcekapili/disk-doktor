@@ -33,28 +33,34 @@ public static class Monitor
     /// <summary>The headless check. Returns the alert lines; empty when all is well.</summary>
     public static List<string> Check()
     {
-        ScanResult r;
-        var saved = ScanStore.Load();
-        if (saved != null)
-            r = ScanEngine.Refresh(saved, new ScanProgress(), CancellationToken.None);
-        else
+        // Every drive that has a saved scan is refreshed; without any, only free space is recorded.
+        var results = ScanStore.SavedRoots().Select(ScanStore.Load).Where(s => s != null)
+            .Select(s => ScanEngine.Refresh(s, new ScanProgress(), CancellationToken.None)).ToList();
+        if (results.Count == 0)
         {
-            r = new ScanResult { Time = DateTime.Now, Root = FsUtil.SystemDrive, Drives = ScanEngine.Drives() };
-            Insights.RecordFree(r);
+            var r0 = new ScanResult { Time = DateTime.Now, Root = FsUtil.SystemDrive, Drives = ScanEngine.Drives() };
+            Insights.RecordFree(r0);
+            results.Add(r0);
         }
 
         var alerts = new List<string>();
-        var sys = r.Drives.FirstOrDefault(d => FsUtil.SystemDrive.StartsWith(d.Name, StringComparison.OrdinalIgnoreCase));
-        if (sys != null && sys.UsedPercent >= 90)
-            alerts.Add($"{sys.Name} sürücüsü %{sys.UsedPercent:0} dolu ({Fmt.Size(sys.Free)} boş).");
-        if (r.Forecast?.DaysToFull is double days && days < 30)
-            alerts.Add($"Bu hızla yaklaşık {days:0} gün içinde dolacak.");
-        var grew = r.Growth.FirstOrDefault(g => g.Delta >= 5L << 30);
-        if (grew != null)
-            alerts.Add($"{Path.GetFileName(grew.Title.TrimEnd('\\'))} {grew.DeltaText} büyüdü.");
-        long picked = r.Items.Where(i => i.Recommended && i.CanClean).Sum(i => i.Size);
-        if (alerts.Count > 0 && picked > 1L << 30)
-            alerts.Add($"Akıllı seçim {Fmt.Size(picked)} temizlemeyi öneriyor.");
+        foreach (var r in results)
+        {
+            var found = new List<string>();
+            var drive = r.Drives.FirstOrDefault(d => ScanEngine.OnDrive(d.Name + "\\", r.Root));
+            if (drive != null && drive.UsedPercent >= 90)
+                found.Add($"{drive.Name} sürücüsü %{drive.UsedPercent:0} dolu ({Fmt.Size(drive.Free)} boş).");
+            string on = results.Count > 1 ? $"{r.Root.TrimEnd('\\')}: " : "";
+            if (r.Forecast?.DaysToFull is double days && days < 30)
+                found.Add($"{on}Bu hızla yaklaşık {days:0} gün içinde dolacak.");
+            var grew = r.Growth.FirstOrDefault(g => g.Delta >= 5L << 30);
+            if (grew != null)
+                found.Add($"{on}{Path.GetFileName(grew.Title.TrimEnd('\\'))} {grew.DeltaText} büyüdü.");
+            long picked = r.Items.Where(i => i.Recommended && i.CanClean).Sum(i => i.Size);
+            if (found.Count > 0 && picked > 1L << 30)
+                found.Add($"{on}Akıllı seçim {Fmt.Size(picked)} temizlemeyi öneriyor.");
+            alerts.AddRange(found);
+        }
         return alerts;
     }
 }

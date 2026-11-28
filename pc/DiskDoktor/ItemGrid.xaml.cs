@@ -27,9 +27,13 @@ public partial class ItemGrid : UserControl
         };
     }
 
-    public void Show(IEnumerable<CleanItem> items, bool group)
+    /// <param name="empty">Shown over the grid when there is nothing to list.</param>
+    public void Show(IEnumerable<CleanItem> items, bool group, string empty = null)
     {
-        var view = new ListCollectionView(items.ToList());
+        var list = items.ToList();
+        EmptyText.Text = empty ?? "Bu sürücüde bu türden bir şey bulunamadı.";
+        EmptyText.Visibility = list.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var view = new ListCollectionView(list);
         if (group) view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(CleanItem.Category)));
         // Groups appear in the order of their first item: information-only rows go last.
         view.SortDescriptions.Add(new SortDescription(nameof(CleanItem.IsInfoGroup), ListSortDirection.Ascending));

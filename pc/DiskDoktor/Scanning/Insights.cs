@@ -36,6 +36,8 @@ public static class Insights
     class Snapshot
     {
         public DateTime Time { get; set; }
+        /// <summary>Drive the items and folders belong to; missing in records of earlier versions (Windows drive).</summary>
+        public string Root { get; set; }
         public bool Full { get; set; }
         public Dictionary<string, long> Free { get; set; } = new();
         public Dictionary<string, long> Items { get; set; } = new();
@@ -57,6 +59,7 @@ public static class Insights
             history.Add(new Snapshot
             {
                 Time = now,
+                Root = r.Root,
                 Full = full,
                 Free = r.Drives.ToDictionary(d => d.Name, d => d.Free),
                 Items = ItemSizes(r),
@@ -100,6 +103,8 @@ public static class Insights
     static List<GrowthEntry> Growth(ScanResult r, List<Snapshot> history, DateTime now)
     {
         var list = new List<GrowthEntry>();
+        // Only records of the same drive are comparable.
+        history = history.Where(s => ScanEngine.OnDrive(s.Root ?? FsUtil.SystemDrive, r.Root)).ToList();
 
         // Folders: against the previous full scan.
         var baseFull = history.Where(s => s.Full && s.Folders != null && s.Time < r.Time.AddHours(-1)).OrderBy(s => s.Time).LastOrDefault();

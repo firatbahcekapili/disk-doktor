@@ -49,7 +49,7 @@ public static class ScanEngine
         result.Items.AddRange(CleanupRules.Build(AppScanner.SteamPath(), ct, s => p.Detail = s));
 
         p.Step = "Proje çıktıları aranıyor";
-        result.Items.AddRange(ProjectScanner.Scan(ProjectScanner.DefaultRoots(), ct, s => p.Detail = s));
+        result.Items.AddRange(ProjectScanner.Scan(ProjectScanner.DefaultRoots().Where(d => OnDrive(d, root)).ToList(), ct, s => p.Detail = s));
 
         p.Step = "İndirilenler inceleniyor";
         p.Detail = "";
@@ -58,6 +58,7 @@ public static class ScanEngine
         p.Step = "Kopya dosyalar karşılaştırılıyor";
         result.Items.AddRange(UserFileScanner.FindDuplicates(folders.DuplicateCandidates, ct, s => p.Detail = s));
         result.Items.AddRange(UserFileScanner.BigFileItems(folders.BigFiles));
+        KeepDrive(result);
 
         result.Duration = sw.Elapsed;
         SaveHistory(result);
@@ -102,6 +103,7 @@ public static class ScanEngine
 
         p.Step = "İndirilenler inceleniyor";
         r.Items.AddRange(UserFileScanner.ScanDownloads(r.Apps, ct));
+        KeepDrive(r);
 
         Insights.Update(r, full: false);
         r.Tips = Tips(r);
@@ -110,6 +112,25 @@ public static class ScanEngine
     }
 
     static bool Exists(string p) => File.Exists(p) || Directory.Exists(p);
+
+    /// <summary>True when <paramref name="path"/> lies on the drive of <paramref name="root"/>.</summary>
+    public static bool OnDrive(string path, string root) =>
+        !string.IsNullOrEmpty(path) && string.Equals(Path.GetPathRoot(path), Path.GetPathRoot(root), StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsSystemDrive(string root) => OnDrive(FsUtil.SystemDrive, root);
+
+    // Caches, apps and Downloads are found machine-wide; each scan keeps only what lives on its own drive.
+    // Things without a location (Recycle Bin, Windows tools, registry-only apps) belong to the Windows drive.
+    static void KeepDrive(ScanResult r)
+    {
+        bool system = IsSystemDrive(r.Root);
+        r.Items.RemoveAll(i => !(i.Paths.Count > 0 ? i.Paths.Any(p => OnDrive(p, r.Root)) : system));
+        r.Apps.RemoveAll(a =>
+        {
+            var place = !string.IsNullOrWhiteSpace(a.Location) ? a.Location : a.ExeDir;
+            return !(string.IsNullOrWhiteSpace(place) ? system : OnDrive(place, r.Root));
+        });
+    }
 
     static Func<string, long?> TreeSizes(DirNode tree)
     {
@@ -163,9 +184,9 @@ public static class ScanEngine
         var info = r.Items.Where(i => i.Category == CleanupRules.Info && i.Size > 5L << 30).OrderByDescending(i => i.Size).Take(3);
         foreach (var i in info) tips.Add(new() { Title = $"{i.Title}: {i.SizeText}", Text = i.Description, Target = Destination.Clean });
 
-        var sys = r.Drives.FirstOrDefault(d => FsUtil.SystemDrive.StartsWith(d.Name, StringComparison.OrdinalIgnoreCase));
-        if (sys != null && sys.UsedPercent > 90)
-            tips.Insert(0, new() { Title = $"{sys.Name} sürücüsü %{sys.UsedPercent:0} dolu", Text = "Windows'un düzgün çalışması için en az %10–15 boş alan bırakın. Yeri neyin kapladığını Klasörler sekmesinde görün.", Target = Destination.Folders });
+        var drive = r.Drives.FirstOrDefault(d => OnDrive(d.Name + "\\", r.Root));
+        if (drive != null && drive.UsedPercent > 90)
+            tips.Insert(0, new() { Title = $"{drive.Name} sürücüsü %{drive.UsedPercent:0} dolu", Text = (IsSystemDrive(r.Root) ? "Windows'un düzgün çalışması için en az %10–15 boş alan bırakın." : "Sürücü dolunca yeni dosya kaydedilemez; en az %10 boş alan bırakın.") + " Yeri neyin kapladığını Klasörler sekmesinde görün.", Target = Destination.Folders });
         return tips;
     }
 
